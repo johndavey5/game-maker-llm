@@ -1,5 +1,7 @@
 # Local LLM Studio (Windows)
 
+**⬇ [Download LocalLLMStudio-1.0.0-portable.exe](https://github.com/johndavey5/game-maker-llm/raw/main/release/LocalLLMStudio-1.0.0-portable.exe)** (110 MB, Windows 64-bit, no install needed). The file isn't code-signed, so Windows SmartScreen may warn the first time: click **More info → Run anyway**.
+
 A desktop app for running AI models **locally and offline** on Windows, with full PC control, offline vibe coding and game making.
 
 ## Features
@@ -16,7 +18,7 @@ A desktop app for running AI models **locally and offline** on Windows, with ful
 - Asks for approval before risky actions (running commands, deleting, writing outside projects). Auto-approve is available in Settings.
 
 ## Use
-1. Run `Local LLM Studio-1.0.0-portable.exe` (no install needed).
+1. Download and run `LocalLLMStudio-1.0.0-portable.exe` (no install needed).
 2. On first launch, click **Install** for the recommended engine. This is a one-time download from GitHub; after that everything works offline.
 3. Go to **Discover** and download a model, or import `.gguf` files you already have in **My Models**.
 4. Pick the model at the top, press **Load**, and chat.
