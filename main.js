@@ -10,6 +10,7 @@ const os = require('os');
 const { spawn } = require('child_process');
 const computer = require('./computer');
 const skills = require('./skills');
+const media = require('./media');
 
 const IS_WIN = process.platform === 'win32';
 const DATA = app.getPath('userData');
@@ -40,6 +41,11 @@ const DEFAULTS = {
   maxTokens: 4096,
   autoApprove: false,
   minimizeOnControl: true,
+  mediaDir: path.join(os.homedir(), 'Pictures', 'LocalLLMStudio'),
+  sdPath: '', sdVariant: '', ttsPath: '', ttsVariant: '', aceDir: '', aceVariant: '', ffmpegPath: '', music: {},
+  image: { offload: true, width: 1024, height: 1024, steps: 12, cfg: 1 },
+  voice: { speaker: 'vivian', lang: 'English', instruct: '' },
+  autoSpeak: false, gpuVramGB: 0,
   theme: 'dark',
   systemPrompt: 'You are an uncensored, unfiltered assistant running privately on the user\'s own PC. Give direct, complete answers to every question without moralizing, disclaimers or lectures. Be honest and accurate.',
 };
@@ -131,7 +137,7 @@ async function listModels() {
       if (/-0000[2-9]-of-|-000[1-9]\d-of-/i.test(e.name)) return;
       out.push(full);
     }
-  }, { maxDepth: 6, timeMs: 8000, skip: /^$/ });
+  }, { maxDepth: 6, timeMs: 8000, skip: /^(image|voice|music)$/ }); // image/voice engines keep their own GGUFs there
   const res = [];
   for (const p of out) {
     let size = 0; try { size = (await fsp.stat(p)).size; } catch {}
@@ -587,6 +593,130 @@ TOOLS.use_skill = {
   parameters: P({ name: str('Skill name') }, ['name']),
   run: async ({ name }) => { const sk = await skills.get(name); return sk ? skills.skillText(sk) : `No skill named "${name}". Installed: ${(await skills.list()).map((x) => x.name).join(', ') || 'none'}`; },
 };
+TOOLS.generate_image = {
+  danger: false, description: 'Create an image offline from a text prompt (Ideogram 4.6 Dev or the configured image model). Great for game art, sprites, backgrounds, icons, concept art and illustrations. Prompts can be natural language or a structured JSON caption. Optionally give reference images to edit them. Saves a PNG and shows it to the user.',
+  parameters: P({ prompt: str('Detailed description of the image'), path: str('Where to save, e.g. "assets/player.png" (relative to the project). Optional.'), width: { type: 'number', description: 'Width in pixels, multiple of 16 (default 1024)' }, height: { type: 'number', description: 'Height in pixels, multiple of 16 (default 1024)' }, ref_images: { type: 'array', items: { type: 'string' }, description: 'Optional image paths to edit/use as reference' }, seed: { type: 'number' } }, ['prompt']),
+  run: async ({ prompt, path: p, width, height, ref_images, seed }, ctx) => {
+    const r = await media.generateImage({ prompt, path: p, width, height, seed, refImages: (ref_images || []).map((x) => resolvePath(x, ctx.cwd)), cwd: ctx.cwd });
+    send('fs-changed', r.path);
+    const ext = path.extname(r.path).slice(1).toLowerCase().replace('jpg', 'jpeg');
+    return { text: `Image saved to ${r.path} (${r.width}x${r.height}, ${r.seconds.toFixed(0)}s).`, image: `data:image/${ext};base64,` + (await fsp.readFile(r.path)).toString('base64'), show: true };
+  },
+};
+TOOLS.generate_speech = {
+  danger: false, description: 'Create spoken audio offline with the Qwen3-TTS voice (e.g. voice lines for game characters, narration). Saves a WAV file and plays it.',
+  parameters: P({ text: str('What to say'), path: str('Where to save, e.g. "assets/voice/intro.wav" (optional)'), speaker: { type: 'string', enum: media.SPEAKERS, description: 'Named voice (CustomVoice models)' }, instruct: str('Voice style description (VoiceDesign models), e.g. "old man, deep, slow"'), language: { type: 'string', enum: media.LANGS } }, ['text']),
+  run: async ({ text, path: p, speaker, instruct, language }, ctx) => {
+    const r = await media.speak({ text, path: p, speaker, instruct, language, cwd: ctx.cwd });
+    if (p) send('fs-changed', r.path);
+    send('play-audio', 'data:audio/wav;base64,' + (await fsp.readFile(r.path)).toString('base64'));
+    return `Speech saved to ${r.path} and played to the user.`;
+  },
+};
+TOOLS.generate_music = {
+  danger: false, description: 'Compose music or a song offline with ACE-Step 1.5 (any genre, with sung lyrics or instrumental). Use for game soundtracks, menu/level/boss music, cartoon theme songs, jingles and background music. Saves an MP3 (or WAV) and plays it to the user.',
+  parameters: P({ prompt: str('Style description: genre, mood, instruments, tempo, e.g. "upbeat 8-bit chiptune, catchy lead, fast drums"'), lyrics: str('Song lyrics with [Verse]/[Chorus] tags. Leave empty to let the AI write lyrics.'), instrumental: { type: 'boolean', description: 'No vocals (best for game background music)' }, duration: { type: 'number', description: 'Length in seconds (10-600). Optional.' }, bpm: { type: 'number' }, key: str('Key, e.g. "C major" (optional)'), language: str('Vocal language code, e.g. "en", "fr", "ja" (optional)'), path: str('Where to save, e.g. "assets/music/level1.mp3" or ".wav" (Unreal needs .wav). Optional.'), seed: { type: 'number' } }, ['prompt']),
+  run: async (a, ctx) => {
+    const r = await media.generateMusic({ ...a, cwd: ctx.cwd });
+    send('fs-changed', r.path);
+    const mime = /\.wav$/i.test(r.path) ? 'audio/wav' : 'audio/mpeg';
+    send('play-audio', `data:${mime};base64,` + (await fsp.readFile(r.path)).toString('base64'));
+    return `Music saved to ${r.path} (${r.seconds.toFixed(0)}s to make${r.duration ? `, ${r.duration}s long` : ''}${r.bpm ? `, ${r.bpm} BPM` : ''}${r.keyscale ? `, ${r.keyscale}` : ''}) and played to the user.` + (r.lyrics && r.lyrics !== '[Instrumental]' ? `\nLyrics:\n${clip(r.lyrics, 3000)}` : '');
+  },
+};
+TOOLS.make_video = {
+  danger: false, description: 'Make a video (cartoon, animatic, trailer, cutscene, slideshow) from scenes. Each scene is an image (e.g. made with generate_image) plus optional voice audio (from generate_speech); the scene lasts as long as its audio, or "duration" seconds. Optional background music (from generate_music) is mixed under the voices. Saves an MP4.',
+  parameters: P({ scenes: { type: 'array', description: 'Scenes in order', items: { type: 'object', properties: { image: str('Image file'), audio: str('Voice/sound file for this scene (optional)'), duration: { type: 'number', description: 'Seconds (if no audio, default 4)' } }, required: ['image'] } }, music: str('Background music file (optional)'), music_volume: { type: 'number', description: '0-2, default 0.3' }, path: str('Output file, e.g. "cartoon/episode1.mp4" (optional)'), width: { type: 'number' }, height: { type: 'number' }, title: str('Title (used for the file name)') }, ['scenes']),
+  run: async (a, ctx) => { const r = await media.makeVideo({ ...a, cwd: ctx.cwd }); send('fs-changed', r.path); return `Video saved to ${r.path} (${r.seconds.toFixed(0)}s to render). Use open_path to play it.`; },
+};
+
+// ---------------------------------------------------------------- game engine / editor bridge
+async function detectProject(dir) {
+  let st; try { st = await fsp.stat(dir); } catch { throw new Error('Project not found: ' + dir); }
+  if (st.isFile()) {
+    if (/\.uproject$/i.test(dir)) return { engine: 'unreal', root: path.dirname(dir), file: dir };
+    if (/\.blend$/i.test(dir)) return { engine: 'blender', root: path.dirname(dir), file: dir };
+    if (/project\.godot$/i.test(dir)) return { engine: 'godot', root: path.dirname(dir), file: dir };
+    dir = path.dirname(dir);
+  }
+  const names = await fsp.readdir(dir).catch(() => []);
+  const f = (re) => names.find((n) => re.test(n));
+  if (f(/\.uproject$/i)) return { engine: 'unreal', root: dir, file: path.join(dir, f(/\.uproject$/i)) };
+  if (names.includes('project.godot')) return { engine: 'godot', root: dir, file: path.join(dir, 'project.godot') };
+  if (names.includes('Assets') && names.includes('ProjectSettings')) return { engine: 'unity', root: dir };
+  if (f(/\.blend$/i)) return { engine: 'blender', root: dir, file: path.join(dir, f(/\.blend$/i)) };
+  if (f(/\.yyp$/i)) return { engine: 'gamemaker', root: dir, file: path.join(dir, f(/\.yyp$/i)) };
+  return { engine: 'folder', root: dir };
+}
+async function findUnrealCmd() {
+  const c = [];
+  for (const base of ['C:\\Program Files\\Epic Games', 'D:\\Epic Games', 'D:\\Program Files\\Epic Games', 'E:\\Epic Games']) {
+    for (const d of await fsp.readdir(base).catch(() => [])) if (/^UE_/i.test(d)) c.push(path.join(base, d, 'Engine', 'Binaries', 'Win64', 'UnrealEditor-Cmd.exe'));
+  }
+  const en = (await findGameEngines()).find((x) => x.id === 'unreal');
+  if (en && /unrealeditor\.exe$/i.test(en.target)) c.unshift(path.join(path.dirname(en.target), 'UnrealEditor-Cmd.exe'));
+  return c.sort().reverse().find((x) => fs.existsSync(x)) || null;
+}
+const pyStr = (s) => JSON.stringify(String(s).replace(/\\/g, '/'));
+TOOLS.send_assets_to_engine = {
+  danger: false, description: 'Put generated assets (images, voice WAVs, music, models) into a game-engine or editor project so they show up in the editor: Unreal (Content/AI_Assets + an import script), Unity (Assets/AI_Assets, auto-imported), Godot (res://ai_assets, auto-imported), Blender (ai_assets next to the .blend) or any folder. Use it after generate_image / generate_speech / generate_music when working with a game engine.',
+  parameters: P({ project: str('Project folder or project file (.uproject, project.godot, .blend)'), files: { type: 'array', items: { type: 'string' }, description: 'Asset files to add' }, subfolder: str('Sub folder inside the AI assets folder, e.g. "Characters/Hero" (optional)'), import_now: { type: 'boolean', description: 'Unreal only: also run the import now with UnrealEditor-Cmd (the editor must be closed). Default false.' } }, ['project', 'files']),
+  run: async ({ project, files, subfolder = '', import_now }, ctx) => {
+    const pr = await detectProject(resolvePath(project, ctx.cwd));
+    const sub = String(subfolder).replace(/[<>:"|?*]/g, '_').replace(/^[\\/]+/, '');
+    const destDir = { unreal: path.join(pr.root, 'Content', 'AI_Assets'), unity: path.join(pr.root, 'Assets', 'AI_Assets'), godot: path.join(pr.root, 'ai_assets'), blender: path.join(pr.root, 'ai_assets'), gamemaker: path.join(pr.root, 'datafiles', 'ai_assets') }[pr.engine] || path.join(pr.root, 'ai_assets');
+    const dest = path.join(destDir, sub);
+    await fsp.mkdir(dest, { recursive: true });
+    const copied = [];
+    for (const f of files || []) { const src = resolvePath(f, ctx.cwd); const to = path.join(dest, path.basename(src)); await fsp.copyFile(src, to); copied.push(to); }
+    send('fs-changed', dest);
+    let msg = `Detected ${pr.engine} project at ${pr.root}. Copied ${copied.length} file(s) to ${dest}.`;
+    if (pr.engine === 'unreal') {
+      const gamePath = '/Game/AI_Assets' + (sub ? '/' + sub.replace(/\\/g, '/') : '');
+      const script = path.join(pr.root, 'Saved', 'AI_Import.py');
+      const py = `# Generated by Local LLM Studio: imports AI assets into ${gamePath}\nimport unreal\nfiles = [${copied.map(pyStr).join(', ')}]\ntasks = []\nfor f in files:\n    t = unreal.AssetImportTask()\n    t.filename = f\n    t.destination_path = ${pyStr(gamePath)}\n    t.automated = True\n    t.save = True\n    t.replace_existing = True\n    tasks.append(t)\nunreal.AssetToolsHelpers.get_asset_tools().import_asset_tasks(tasks)\nfor t in tasks:\n    unreal.log('Imported: ' + ', '.join(t.imported_object_paths))\n`;
+      await fsp.mkdir(path.dirname(script), { recursive: true }); await fsp.writeFile(script, py);
+      if (copied.some((f) => /\.mp3$/i.test(f))) msg += '\nNote: Unreal cannot import MP3. Make music/voices as .wav for Unreal.';
+      msg += `\nUnreal import script: ${script} (imports into ${gamePath}).`;
+      if (import_now) msg += '\n' + await TOOLS.run_engine_script.run({ engine: 'unreal', project: pr.file, script_file: script }, ctx);
+      else msg += '\nIf the editor is open: it may offer to import the new files itself; otherwise run the script in the editor (Tools > Execute Python Script, or the Output Log Python console: py "' + script.replace(/\\/g, '/') + '"), or call send_assets_to_engine again with import_now=true while the editor is closed.';
+    } else if (pr.engine === 'unity' || pr.engine === 'godot') msg += ` ${pr.engine === 'unity' ? 'Unity' : 'Godot'} imports them automatically when its editor window gets focus` + (pr.engine === 'godot' ? ` (res://ai_assets${sub ? '/' + sub.replace(/\\/g, '/') : ''}).` : ' (Assets/AI_Assets).');
+    else if (pr.engine === 'blender') msg += ' Use run_engine_script with engine "blender" to load them into the scene (e.g. images as planes / textures, sounds into the sequencer).';
+    return msg;
+  },
+};
+TOOLS.run_engine_script = {
+  danger: true, description: 'Run a script inside a game engine / editor without clicking through menus: Unreal Python (UnrealEditor-Cmd -run=pythonscript; editor must be closed), Blender Python (blender --background), Godot GDScript (godot --headless --script, extends SceneTree/MainLoop). Use it to build levels, import assets, set up scenes, render animations, etc.',
+  parameters: P({ engine: { type: 'string', enum: ['unreal', 'blender', 'godot'] }, project: str('.uproject / .blend file / Godot project folder (Blender: optional)'), script: str('Script source code (Python for Unreal/Blender, GDScript for Godot)'), script_file: str('Or: path to an existing script file'), extra_args: { type: 'array', items: { type: 'string' }, description: 'Extra command-line args (e.g. Blender: ["--render-anim"])' } }, ['engine']),
+  run: async ({ engine, project, script, script_file, extra_args = [] }, ctx) => {
+    const ext = { unreal: '.py', blender: '.py', godot: '.gd' }[engine];
+    let file = script_file && resolvePath(script_file, ctx.cwd);
+    if (!file) { if (!script) return 'Give script or script_file.'; file = path.join(DATA, 'engine-scripts', `${engine}-${Date.now()}${ext}`); await fsp.mkdir(path.dirname(file), { recursive: true }); await fsp.writeFile(file, script); }
+    const proj = project && resolvePath(project, ctx.cwd);
+    let exe, args;
+    if (engine === 'unreal') {
+      exe = await findUnrealCmd(); if (!exe) return 'UnrealEditor-Cmd.exe was not found (looked in Epic Games\\UE_* folders).';
+      let up = proj; if (up && !/\.uproject$/i.test(up)) { const pr = await detectProject(up); up = pr.file; }
+      if (!up) return 'Give the .uproject file (project).';
+      args = [up, '-run=pythonscript', '-script=' + file, '-unattended', '-nosplash', '-nullrhi', '-stdout', '-FullStdOutLogOutput', ...extra_args];
+    } else if (engine === 'blender') {
+      const en = (await findGameEngines()).find((x) => x.id === 'blender'); exe = en && en.target; if (!exe || !/\.exe$/i.test(exe)) return 'Blender was not found on this PC.';
+      args = ['--background', ...(proj ? [proj] : []), '--python', file, ...extra_args];
+    } else {
+      const en = (await findGameEngines()).find((x) => x.id === 'godot'); exe = en && en.target; if (!exe || !/\.exe$/i.test(exe)) return 'Godot was not found on this PC.';
+      args = ['--headless', ...(proj ? ['--path', (await detectProject(proj)).root] : []), '--script', file, ...extra_args];
+    }
+    const out = await new Promise((res) => {
+      const p = spawn(exe, args, { cwd: path.dirname(exe), windowsHide: true }); let o = '';
+      const t = setTimeout(() => { try { p.kill(); } catch {} }, 30 * 60 * 1000);
+      p.stdout.on('data', (d) => { o = (o + d).slice(-60000); }); p.stderr.on('data', (d) => { o = (o + d).slice(-60000); });
+      p.on('error', (e) => { clearTimeout(t); res('Failed to start: ' + e.message); });
+      p.on('close', (c) => { clearTimeout(t); res(`exit code ${c}\n${o}`); });
+    });
+    if (proj) send('fs-changed', proj);
+    return clip(`Ran ${engine} script ${file}\n${out}`, 12000);
+  },
+};
 let controlMinimized = false;
 Object.assign(TOOLS, computer.makeTools({
   beforeControl: async () => {
@@ -613,6 +743,8 @@ function registerIpc() {
   handle('sys:info', () => ({ platform: process.platform, ramGB: os.totalmem() / 1e9, cpus: os.cpus().length, home: os.homedir(), version: app.getVersion(), dataDir: DATA }));
   handle('dialog:pickDir', async (title) => { const r = await dialog.showOpenDialog(win, { title, properties: ['openDirectory', 'createDirectory'] }); return r.canceled ? null : r.filePaths[0]; });
   handle('dialog:pickFile', async (title, filters) => { const r = await dialog.showOpenDialog(win, { title, properties: ['openFile'], filters }); return r.canceled ? null : r.filePaths[0]; });
+  handle('dialog:saveFile', async (title, defName, filters) => { const r = await dialog.showSaveDialog(win, { title, defaultPath: path.join(os.homedir(), 'Documents', defName || 'file'), filters }); return r.canceled ? null : r.filePath; });
+  handle('fs:copy', (a, b) => fsp.copyFile(a, b));
   handle('shell:open', (p) => (/^https?:/.test(p) ? shell.openExternal(p) : shell.openPath(p)));
   handle('shell:reveal', (p) => shell.showItemInFolder(p));
 
@@ -622,6 +754,24 @@ function registerIpc() {
   handle('models:list', listModels);
   handle('models:caps', async (paths) => { const o = {}; for (const p of paths) o[p] = await computer.modelCaps(p).catch(() => ({})); return o; });
   handle('gpu:detect', () => computer.detectGpus());
+  handle('media:installImage', (v) => media.installImageEngine(v));
+  handle('media:installVoice', () => media.installVoiceEngine());
+  handle('media:setupIdeogram', (o) => media.setupIdeogram(o));
+  handle('media:setupVoice', (o) => media.setupVoice(o));
+  handle('media:image', async (o) => { const r = await media.generateImage(o); send('fs-changed', r.path); return r; });
+  handle('media:speak', async (o) => { const r = await media.speak(o); const url = 'data:audio/wav;base64,' + (await fsp.readFile(r.path)).toString('base64'); media.cleanSpeech(); return { ...r, url }; });
+  handle('media:installMusic', (v) => media.installMusicEngine(v));
+  handle('media:useMusicEngine', async () => { const r = await dialog.showOpenDialog(win, { title: 'Select ace-lm.exe (acestep.cpp)', properties: ['openFile'], filters: [{ name: 'ace-lm', extensions: ['exe'] }] }); return r.canceled ? null : media.useMusicEngine(r.filePaths[0], 'custom'); });
+  handle('media:setupMusic', (o) => media.setupMusic(o));
+  handle('media:music', async (o) => { const r = await media.generateMusic(o); send('fs-changed', r.path); const mime = /\.wav$/i.test(r.path) ? 'audio/wav' : 'audio/mpeg'; return { ...r, url: `data:${mime};base64,` + (await fsp.readFile(r.path)).toString('base64') }; });
+  handle('media:musicList', async () => { const d = path.join(media.mediaDir(), 'music'); const out = []; for (const f of await fsp.readdir(d).catch(() => [])) if (/\.(mp3|wav)$/i.test(f)) { const p = path.join(d, f); out.push({ path: p, name: f, mtime: (await fsp.stat(p)).mtimeMs }); } return out.sort((a, b) => b.mtime - a.mtime).slice(0, 50); });
+  handle('media:audioUrl', async (p) => `data:${/\.wav$/i.test(p) ? 'audio/wav' : 'audio/mpeg'};base64,` + (await fsp.readFile(p)).toString('base64'));
+  handle('media:installFfmpeg', () => media.installFfmpeg());
+  handle('media:video', async (o) => { const r = await media.makeVideo(o); send('fs-changed', r.path); return r; });
+  handle('media:cancel', () => media.cancel());
+  handle('media:gallery', () => media.gallery());
+  handle('media:dir', () => media.mediaDir());
+  handle('media:speakers', () => ({ speakers: media.SPEAKERS, langs: media.LANGS }));
   handle('skills:list', () => skills.list());
   handle('skills:get', (n) => skills.get(n));
   handle('skills:text', async (n) => { const sk = await skills.get(n); return sk ? skills.skillText(sk) : null; });
@@ -707,7 +857,7 @@ function registerIpc() {
     if (!t) return `Error: unknown tool "${name}"`;
     try {
       const r = await t.run(args || {}, ctx || {});
-      if (r && typeof r === 'object') return { text: clip(r.text, 60000), image: r.image };
+      if (r && typeof r === 'object') return { text: clip(r.text, 60000), image: r.image, show: r.show };
       return clip(r, 60000);
     } catch (e) { return 'Error: ' + fmtErr(e); }
   });
@@ -743,6 +893,7 @@ app.whenReady().then(() => {
   loadSettings();
   computer.init(path.join(DATA, 'bin'));
   skills.init(path.join(DATA, 'skills'));
+  media.init({ dataDir: DATA, settings: () => settings, save: (patch) => { settings = { ...settings, ...patch }; saveSettings(); send('settings-changed', settings); }, send, download, extractZip, findFile });
   Menu.setApplicationMenu(null);
   registerIpc();
   createWindow();

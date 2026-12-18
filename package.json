@@ -24,6 +24,7 @@
       "preload.js",
       "computer.js",
       "skills.js",
+      "media.js",
       "src/**/*",
       "package.json"
     ],

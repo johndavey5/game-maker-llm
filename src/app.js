@@ -21,6 +21,7 @@ const ICONS = {
   game: '<path d="M6 9h12a3 3 0 013 3v2a3 3 0 01-5 2l-1-1H9l-1 1a3 3 0 01-5-2v-2a3 3 0 013-3zM8 11v3M6.5 12.5h3M15 12h.01M17 14h.01"/>',
   search: '<circle cx="11" cy="11" r="6"/><path d="M20 20l-4.5-4.5"/>',
   box: '<path d="M4 7l8-4 8 4v10l-8 4-8-4zM4 7l8 4 8-4M12 11v10"/>',
+  brush: '<path d="M14 4l6 6-8 8H6v-6zM4 20h5"/><circle cx="17" cy="7" r="0.5"/>',
   gear: '<circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M4.9 4.9l2.1 2.1M17 17l2.1 2.1M4.9 19.1L7 17M17 7l2.1-2.1"/>',
 };
 $$('[data-icon]').forEach((i) => (i.innerHTML = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">${ICONS[i.dataset.icon]}</svg>`));
@@ -76,6 +77,7 @@ function show(view) {
   if (view === 'game') renderGame();
   if (view === 'code' && S.code.dir) refreshTree();
   if (view === 'discover') renderDz();
+  if (view === 'create') renderCreate();
 }
 $$('#rail button[data-view]').forEach((b) => (b.onclick = () => show(b.dataset.view)));
 $('#btn-panel').onclick = () => document.body.classList.toggle('nopanel');
@@ -149,13 +151,14 @@ function renderMsg(m, conv, idx) {
   } else if (m.role === 'assistant') {
     const [think, body] = splitThink(m.content);
     const reasoning = (m.reasoning || '') + (think || '');
-    let h = `<div class="who">Assistant ${m.model ? `<span class="muted">· ${esc(m.model)}</span>` : ''}</div>`;
+    const si = body.trim() && !m.streaming ? speakStore.push(body) - 1 : -1;
+    let h = `<div class="who">Assistant ${m.model ? `<span class="muted">· ${esc(m.model)}</span>` : ''}${si >= 0 ? `<button class="speak-btn" data-speak="${si}" title="Read aloud (Qwen voice)">🔊</button>` : ''}</div>`;
     if (reasoning) h += `<details${m.streaming && !body ? ' open' : ''}><summary>💭 Thinking${m.streaming && !body ? '…' : ''}</summary><pre>${esc(reasoning)}</pre></details>`;
     h += `<div class="body ${m.streaming ? 'cursor' : ''}">${md(body)}</div>`;
     for (const tc of m.tool_calls || []) {
       const res = conv.messages.slice(idx + 1).find((x) => x.role === 'tool' && x.tool_call_id === tc.id);
       let args = tc.function.arguments; try { args = JSON.stringify(JSON.parse(args), null, 2); } catch {}
-      h += `<details class="tool"><summary>🛠 ${esc(tc.function.name)} ${res ? '✓' : '<span class="muted">running…</span>'}</summary><pre>${esc(args)}</pre>${res ? `<pre>${esc(res.content)}</pre>` : ''}</details>`;
+      h += `<details class="tool"${res && res.image ? ' open' : ''}><summary>🛠 ${esc(tc.function.name)} ${res ? '✓' : '<span class="muted">running…</span>'}</summary><pre>${esc(args)}</pre>${res ? `<pre>${esc(res.content)}</pre>` : ''}${res && res.image ? `<img class="gen" src="${res.image}">` : ''}</details>`;
     }
     if (m.error) h += `<div class="err">⚠ ${esc(m.error)}</div>`;
     if (m.stats) h += `<div class="stats">${esc(m.stats)}</div>`;
@@ -258,13 +261,15 @@ async function runAgent(conv, o) {
           if (!(await approve(name, args))) result = 'The user denied this action.';
         }
         if (result === undefined) result = await api.invoke('tools:run', name, args, ctx);
+        let shown;
+        if (result && typeof result === 'object' && result.show) { shown = result.image; result = result.text; }
         if (result && typeof result === 'object') {
           if (canSee()) images.push(result.image);
           else result.text += '\n(The current model cannot see images. Use ui_elements and list_windows to read the screen instead, or load a vision model.)';
           result = result.text;
         }
         if (CONTROL_TOOLS.includes(name)) usedControl = true;
-        conv.messages.push({ role: 'tool', tool_call_id: tc.id, name, content: String(result) });
+        conv.messages.push({ role: 'tool', tool_call_id: tc.id, name, content: String(result), ...(shown ? { image: shown } : {}) });
         render();
         if (conv.stopped) break;
       }
@@ -382,6 +387,16 @@ $('#tg-pc').onchange = $('#tg-web').onchange = $('#tg-ctl').onchange = () => { c
 const PC_TOOLS = ['search_files', 'list_apps', 'open_app', 'open_path', 'list_dir', 'read_file', 'write_file', 'edit_file', 'make_dir', 'delete_path', 'run_command', 'system_info', 'find_game_engines', 'create_game_project', 'open_in_game_engine', 'preview_html'];
 const WEB_TOOLS = ['web_search', 'fetch_url'];
 const CONTROL_TOOLS = ['screenshot', 'list_windows', 'focus_window', 'ui_elements', 'click_element', 'set_text', 'mouse_click', 'mouse_move', 'mouse_drag', 'scroll', 'type_text', 'press_keys', 'wait'];
+const MEDIA_TOOLS = ['generate_image', 'generate_speech', 'generate_music', 'make_video', 'send_assets_to_engine', 'run_engine_script'];
+const CREATIVE_NOTE = `
+Creative studio (all offline): generate_image (Ideogram 4.6 Dev: characters, sprites, backgrounds, storyboards), generate_speech (Qwen3-TTS: character voices, narration), generate_music (ACE-Step: songs and soundtracks in any genre), make_video (scenes of image + voice + background music into an MP4).
+When the user asks for a cartoon, animation, game, trailer or story — especially while connected to Unreal Engine, Unity, Godot, Blender or another editor — USE THESE TOOLS YOURSELF, do not just describe what to do:
+1. Plan briefly (story/scenes or game design, art style, characters, voices).
+2. Make the art with generate_image (keep one consistent style; reuse the same character description, or pass an earlier image in ref_images for consistency). Save into the project (e.g. assets/art/...).
+3. Make each line of dialogue/narration with generate_speech (one WAV per line, a fitting speaker per character).
+4. Make music with generate_music (instrumental for background/level music; use .wav when the target is Unreal).
+5. Cartoon/video: call make_video with the scenes (image + its voice line) and the music. Game: write the code/scenes and call send_assets_to_engine to put the assets into the engine project (Unreal Content/AI_Assets, Unity Assets/AI_Assets, Godot res://ai_assets), then use run_engine_script (Unreal/Blender Python, Godot GDScript) or the editor UI (screen control) to place them in levels/scenes.
+6. Finish with a list of the files you made and where they are.`;
 const CODE_TOOLS = ['list_dir', 'read_file', 'write_file', 'edit_file', 'make_dir', 'delete_path', 'search_in_files', 'run_command', 'preview_html', 'open_path', 'open_app', 'list_apps', 'search_files', 'find_game_engines', 'open_in_game_engine', 'system_info'];
 const CONTROL_NOTE = `\n\nYou can operate any app on this PC like a human: open_app / focus_window to bring an app up, ui_elements to read its buttons and fields (with positions), click_element / set_text to use them, and type_text, press_keys, mouse_click, scroll, mouse_drag for everything else. screenshot shows you the screen (if you can see images). Work in small steps: act, then check the result (ui_elements or screenshot), then continue until the task is complete.`;
 
@@ -406,16 +421,23 @@ async function sendChat() {
   S.chatAttach = []; renderAttach(); input.value = '';
   renderChatList(); renderChat();
   const tools = [...(c.pc || c.ctl ? PC_TOOLS : []), ...(c.ctl ? CONTROL_TOOLS : []), ...(c.web ? WEB_TOOLS : [])];
+  if ($('#tg-media').checked) tools.push(...MEDIA_TOOLS);
   if (tools.length && S.skills.length) tools.push('use_skill');
   await runAgent(c, {
     tools,
-    system: async () => S.settings.systemPrompt + (await skillsPrompt(c, tools.includes('use_skill'))) + (tools.length ? envNote() + '\nYou have tools to act on the computer' + (c.web ? ' and the internet (web_search needs no API key — use it for anything current or that you are unsure about)' : '') + '. Use them whenever they help; never invent file paths or results.' + (c.ctl ? CONTROL_NOTE : '') : ''),
+    system: async () => S.settings.systemPrompt + (await skillsPrompt(c, tools.includes('use_skill'))) + (tools.length ? envNote() + '\nYou have tools to act on the computer' + (c.web ? ' and the internet (web_search needs no API key — use it for anything current or that you are unsure about)' : '') + '. Use them whenever they help; never invent file paths or results.' + (c.ctl ? CONTROL_NOTE : '') + (tools.includes('generate_music') ? CREATIVE_NOTE : '') : ''),
     render: () => { if (S.chatId === c.id) renderChat(); },
-    done: saveChats,
+    done: () => {
+      saveChats();
+      const last = [...c.messages].reverse().find((m) => m.role === 'assistant' && splitThink(m.content)[1].trim());
+      if ($('#tg-speak').checked && last && !c.stopped) speakText(splitThink(last.content)[1]);
+    },
   });
 }
 $('#chat-send').onclick = sendChat;
-$('#chat-stop').onclick = () => stopConv(curChat());
+$('#chat-stop').onclick = () => { stopConv(curChat()); stopSpeaking(); };
+$('#tg-speak').checked = !!S.settings.autoSpeak;
+$('#tg-speak').onchange = (e) => { setSetting({ autoSpeak: e.target.checked }); if (!e.target.checked) stopSpeaking(); };
 const slashOpenFor = (el) => slash.el === el && !$('#slash-menu').classList.contains('hidden');
 $('#chat-input').onkeydown = (e) => { if (slashOpenFor(e.target)) return; if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); sendChat(); } };
 function renderAttach() { $('#chat-attach').innerHTML = S.chatAttach.map((a, i) => `<span class="chip">📎 ${esc(a.name)} <b data-rm="${i}" style="cursor:pointer">✕</b></span>`).join(''); }
@@ -561,7 +583,8 @@ function codeSystem() {
   const files = S.code.tree.filter((f) => !f.dir).slice(0, 200).map((f) => f.rel).join('\n') || '(empty)';
   let s = `You are an expert software engineer working OFFLINE on the user's PC inside the project folder:\n${S.code.dir}\n` +
     `Project files:\n${files}\n` + (S.code.file ? `The user currently has this file open: ${S.code.file.path}\n` : '') +
-    `\nRules:\n- Use tools to look at and change files. Use relative paths inside the project.\n- When creating or rewriting a file, call write_file with the COMPLETE file content — never leave placeholders like "rest of code here". Use edit_file for small changes.\n- Make code that runs without extra setup when possible.\n- For web/HTML projects, call preview_html to show the result. Use run_command (${S.sys.platform === 'win32' ? 'PowerShell' : 'shell'}) to run scripts, install packages or build.\n- You have full access to this PC: you may open and operate other apps (editors, game engines, browsers, terminals) when the user asks or when it helps.
+    `\nRules:\n- Use tools to look at and change files. Use relative paths inside the project.\n- When creating or rewriting a file, call write_file with the COMPLETE file content — never leave placeholders like "rest of code here". Use edit_file for small changes.\n- Make code that runs without extra setup when possible.\n- For web/HTML projects, call preview_html to show the result. Use run_command (${S.sys.platform === 'win32' ? 'PowerShell' : 'shell'}) to run scripts, install packages or build.\n- You can create game art and images offline with generate_image (save them into the project, e.g. assets/), and voice lines / narration with generate_speech (WAV files), music with generate_music, and videos with make_video.
+- You have full access to this PC: you may open and operate other apps (editors, game engines, browsers, terminals) when the user asks or when it helps.
 - Work step by step until the task is done, then give a short summary of what you changed and how to run it.`;
   if (S.code.mode === 'game') {
     s += `\n\nYou are also an expert GAME DEVELOPER. Make games that are fun, polished and complete: game loop, controls, score/UI, win/lose states, restart, simple sound/visual effects where possible.\n- HTML5: single index.html + game.js using canvas, no external assets or CDNs (must work offline).\n- Godot 4: use GDScript 2.0 syntax (@export, @onready, CharacterBody2D with velocity + move_and_slide()), valid .tscn format, and keep project.godot.\n- Pygame: one main.py.\n- Unity: C# MonoBehaviours in Assets/Scripts. Unreal: C++ or explain Blueprint steps.\nInstalled game software on this PC: ${S.engines.map((e) => e.name).join(', ') || 'unknown (use find_game_engines)'}. You can open the project in it with open_in_game_engine.`;
@@ -584,7 +607,7 @@ async function sendCode(textArg) {
   if (S.code.mode === 'game') await fillOpenWith();
   const dir = S.code.dir;
   await runAgent(conv, {
-    tools: [...CODE_TOOLS, ...(S.skills.length ? ['use_skill'] : []), ...($('#code-ctl').checked ? CONTROL_TOOLS : []), ...($('#code-web').checked ? WEB_TOOLS : []), ...(S.code.mode === 'game' ? ['create_game_project'] : [])],
+    tools: [...CODE_TOOLS, ...MEDIA_TOOLS, ...(S.skills.length ? ['use_skill'] : []), ...($('#code-ctl').checked ? CONTROL_TOOLS : []), ...($('#code-web').checked ? WEB_TOOLS : []), ...(S.code.mode === 'game' ? ['create_game_project'] : [])],
     cwd: () => dir, system: async () => codeSystem() + (await skillsPrompt(conv, S.skills.length > 0)),
     render: () => { if (S.code.conv === conv) renderCodeConv(); },
     done: () => { localStorage.setItem('conv:' + dir, JSON.stringify({ messages: conv.messages, skills: conv.skills })); refreshTree(); },
@@ -960,7 +983,7 @@ $('#slash-menu').onmousedown = (e) => {
 for (const id of ['#chat-input', '#code-input']) {
   const ta = $(id);
   ta.addEventListener('input', () => slashOpen(ta));
-  ta.addEventListener('blur', () => setTimeout(() => { if (slash.el === ta) slashClose(); }, 150));
+  ta.addEventListener('blur', () => setTimeout(() => { if (slash.el === ta && document.activeElement !== ta) slashClose(); }, 150));
   ta.addEventListener('keydown', (e) => {
     if (slash.el !== ta || $('#slash-menu').classList.contains('hidden')) return;
     if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { e.preventDefault(); slash.sel = (slash.sel + (e.key === 'ArrowDown' ? 1 : -1) + slash.items.length) % Math.max(1, slash.items.length); slashOpen(ta); }
@@ -1012,6 +1035,270 @@ async function openSkills() {
 }
 $$('.skills-btn').forEach((b) => (b.onclick = openSkills));
 
+// ---------------------------------------------------------------- SPEECH PLAYER (Qwen voice)
+const speech = { queue: [], playing: null, gen: 0 };
+function speakable(md) {
+  return String(md || '').replace(/^\s*<think>[\s\S]*?(<\/think>|$)/, '').replace(/```[\s\S]*?(```|$)/g, ' (code omitted) ')
+    .replace(/`([^`]+)`/g, '$1').replace(/!\[[^\]]*\]\([^)]*\)/g, '').replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')
+    .replace(/^#+\s*/gm, '').replace(/[*_~>|]+/g, '').replace(/^\s*[-+]\s+/gm, '').replace(/\n{2,}/g, '\n').trim();
+}
+function chunkText(t, max = 400) {
+  const parts = t.match(/[^.!?。！？\n]+[.!?。！？]*\s*|\n/g) || [t]; const out = []; let cur = '';
+  for (const p of parts) { if ((cur + p).length > max && cur.trim()) { out.push(cur.trim()); cur = ''; } cur += p; }
+  if (cur.trim()) out.push(cur.trim());
+  return out;
+}
+function stopSpeaking() { speech.gen++; speech.queue = []; if (speech.playing) { speech.playing.pause(); speech.playing = null; } }
+function playUrl(url) {
+  return new Promise((res) => { const a = new Audio(url); speech.playing = a; a.onended = a.onerror = () => { if (speech.playing === a) speech.playing = null; res(); }; a.play().catch(res); });
+}
+async function speakText(text, opts = {}) {
+  stopSpeaking(); const my = ++speech.gen;
+  const chunks = chunkText(speakable(text)); if (!chunks.length) return;
+  let next = api.invoke('media:speak', { text: chunks[0], ...opts });
+  for (let i = 0; i < chunks.length; i++) {
+    let r; try { r = await next; } catch (e) { if (my === speech.gen) toast('Voice: ' + cleanErr(e), 'err'); return; }
+    if (my !== speech.gen) return;
+    if (i + 1 < chunks.length) next = api.invoke('media:speak', { text: chunks[i + 1], ...opts }); // make the next part while this one plays
+    await playUrl(r.url);
+    if (my !== speech.gen) return;
+  }
+}
+api.on('play-audio', (url) => { playUrl(url); });
+const speakStore = [];
+document.addEventListener('click', (e) => {
+  const b = e.target.closest('[data-speak]'); if (!b) return;
+  if (b.dataset.speaking) { stopSpeaking(); delete b.dataset.speaking; b.textContent = '🔊'; return; }
+  b.dataset.speaking = '1'; b.textContent = '⏹';
+  speakText(speakStore[+b.dataset.speak]).finally(() => { delete b.dataset.speaking; b.textContent = '🔊'; });
+});
+
+// ---------------------------------------------------------------- CREATE (images + voices)
+S.create = { tab: 'image', refs: [], last: null, progress: '', busy: false, voiceLast: null };
+const IMG_SIZES = [['1024x1024', 'Square 1024'], ['1344x768', 'Wide 16:9'], ['768x1344', 'Tall 9:16'], ['1152x896', 'Landscape 4:3'], ['896x1152', 'Portrait 3:4'], ['1536x640', 'Banner'], ['512x512', 'Small 512 (fast)']];
+const fileOk = (p) => p ? `<code class="ok-txt" title="${esc(p)}">✓ ${esc(baseName(p))}</code>` : '<span class="bad-txt">not set</span>';
+async function renderCreate() {
+  const s = S.settings; const im = s.image || {}; const v = s.voice || {};
+  const sp = await api.invoke('media:speakers');
+  const imgReady = s.sdPath && (im.diffusion || im.model); const voiceReady = s.ttsPath && v.talker && v.codec;
+  const rec = S.gpu && S.gpu.gpus.some((g) => g.vendor === 'nvidia') ? 'cuda12' : S.gpu && S.gpu.gpus.some((g) => g.vendor === 'amd') ? 'vulkan' : 'vulkan';
+  const engBtns = [['cuda12', 'NVIDIA CUDA'], ['vulkan', 'Vulkan (any GPU)'], ['rocm', 'AMD ROCm'], ['cpu', 'CPU only']].map(([k, l]) => `<button class="small ${k === rec ? 'primary' : ''}" data-sd="${k}">Install ${l}</button>`).join('');
+  $('#create-page').innerHTML = `<h2>🎨 Create</h2><p class="muted">Make images with <b>Ideogram 4.6 Dev</b>, speech with the <b>Qwen3 voice</b> and songs/soundtracks with <b>ACE-Step 1.5</b> — fully offline on your PC. The AI can use these too (🎨 Media in Chat, and automatically in Code for game art and voice lines).</p>
+  <div class="tabs" style="max-width:480px;margin-bottom:14px"><button data-ctab="image" class="${S.create.tab === 'image' ? 'active' : ''}">🖼 Image</button><button data-ctab="voice" class="${S.create.tab === 'voice' ? 'active' : ''}">🗣 Voice</button><button data-ctab="music" class="${S.create.tab === 'music' ? 'active' : ''}">🎵 Music</button></div>
+  ${S.create.tab === 'music' ? musicHtml(s) : S.create.tab === 'image' ? `
+  <div class="create-grid">
+    <div class="card">
+      <label>Prompt (plain text or a JSON caption)</label><textarea id="ci-prompt" rows="6" placeholder="A cozy pixel-art tavern interior at night, warm candle light, detailed, game background">${esc(S.create.prompt || '')}</textarea>
+      <div class="row gap"><div style="flex:1"><label>Size</label><select id="ci-size">${IMG_SIZES.map(([k, l]) => `<option value="${k}" ${k === (S.create.size || '1024x1024') ? 'selected' : ''}>${l} (${k})</option>`).join('')}</select></div>
+        <div style="width:90px"><label>Steps</label><input id="ci-steps" type="number" min="1" max="100" value="${im.steps || 12}"></div>
+        <div style="width:110px"><label>Seed (-1 random)</label><input id="ci-seed" type="number" value="-1"></div></div>
+      <label>Reference images (to edit / restyle — optional)</label>
+      <div class="attachments">${S.create.refs.map((r, i) => `<span class="chip">🖼 ${esc(baseName(r))} <b data-rmref="${i}" style="cursor:pointer">✕</b></span>`).join('')}<button class="small ghost" id="ci-addref">＋ Add image</button></div>
+      <div class="row gap"><button class="primary" id="ci-go" ${S.create.busy ? 'disabled' : ''}>✨ Generate</button><button id="ci-cancel" class="${S.create.busy ? '' : 'hidden'}">■ Cancel</button><div class="spacer"></div><button class="ghost small" id="ci-folder">📂 Images folder</button></div>
+      <div class="bar"><div id="ci-bar" style="width:0"></div></div><div id="ci-status" class="muted small">${esc(S.create.progress)}</div>
+      ${imgReady ? '' : '<div class="err">Set up the image engine and model below first.</div>'}
+    </div>
+    <div id="ci-preview">${S.create.last ? `<img class="preview-img" src="${S.create.last.url}"><div class="row gap" style="justify-content:center;margin-top:8px"><button class="small" data-reveal="${esc(S.create.last.path)}">Show file</button><button class="small" id="ci-useref">Edit this image</button></div>` : '<div class="empty" style="margin-top:6vh">Your image appears here.</div>'}</div>
+  </div>
+  <details class="set-sec" style="margin-top:16px" ${imgReady ? '' : 'open'}><summary><b>⚙ Image setup</b> — ${imgReady ? '<span class="ok-txt">ready</span>' : '<span class="bad-txt">needs setup</span>'}</summary>
+    <p class="muted small">Engine: <b>stable-diffusion.cpp</b> ${s.sdPath ? `<span class="ok-txt">✓ ${esc(s.sdVariant || '')}</span>` : '<span class="bad-txt">not installed</span>'}</p>
+    <div class="row gap wrap">${engBtns}<button class="small" id="ci-pickexe">Use existing sd-cli.exe…</button></div>
+    <h4>Model — Ideogram 4.6 Dev</h4>
+    <p class="muted small">Downloads 3 files (~10–20 GB total): the Ideogram 4.6 Dev model (GGUF), the Qwen3-VL-8B text encoder and the FLUX.2 VAE. If the VAE is gated, accept its terms on Hugging Face and add your token in Settings. Licence: free for personal use and businesses under US$1M revenue.</p>
+    <div class="row gap wrap"><button class="primary small" data-ideo="auto">⬇ Download Ideogram 4.6 Dev (best for my GPU)</button><button class="small" data-ideo="small">Smaller (8–12 GB GPUs)</button><button class="small" data-ideo="high">Higher quality (16 GB+)</button></div>
+    <div class="slot"><span>Diffusion model</span>${fileOk(im.diffusion)}<button class="small" data-slot="diffusion">Browse…</button></div>
+    <div class="slot"><span>Text encoder (--llm)</span>${fileOk(im.llm)}<button class="small" data-slot="llm">Browse…</button></div>
+    <div class="slot"><span>VAE</span>${fileOk(im.vae)}<button class="small" data-slot="vae">Browse…</button></div>
+    <div class="slot"><span>Or one-file model (SD 1.5 / SDXL…)</span>${fileOk(im.model)}<button class="small" data-slot="model">Browse…</button></div>
+    <div class="row gap"><label class="row gap"><input type="checkbox" id="ci-offload" ${im.offload !== false ? 'checked' : ''}> Offload to CPU RAM when VRAM is low</label></div>
+    <div class="slot"><span>Extra engine options</span><input id="ci-extra" value="${esc(im.extra || '')}" placeholder="e.g. --diffusion-fa --sampling-method euler"><span></span></div>
+    <p id="ci-setup" class="muted small"></p>
+  </details>
+  <h3>Gallery</h3><div class="gallery" id="ci-gallery"><span class="muted">Loading…</span></div>` : `
+  <div class="create-grid">
+    <div class="card">
+      <label>Text to speak</label><textarea id="cv-text" rows="7" placeholder="Welcome, traveler! The tavern is warm and the stew is hot.">${esc(S.create.vtext || '')}</textarea>
+      <div class="row gap"><div style="flex:1"><label>Voice</label><select id="cv-speaker" ${v.mode === 'voicedesign' ? 'disabled' : ''}>${sp.speakers.map((x) => `<option ${x === (v.speaker || 'vivian') ? 'selected' : ''}>${x}</option>`).join('')}</select></div>
+        <div style="flex:1"><label>Language</label><select id="cv-lang">${sp.langs.map((x) => `<option ${x === (v.lang || 'English') ? 'selected' : ''}>${x}</option>`).join('')}</select></div></div>
+      <label>Voice style (VoiceDesign model only)</label><input id="cv-instruct" value="${esc(v.instruct || '')}" placeholder="e.g. old wizard, deep, slow, mysterious" ${v.mode === 'voicedesign' ? '' : 'disabled'}>
+      <div class="row gap"><button class="primary" id="cv-go">🔊 Speak</button><button id="cv-stop">■ Stop</button><button id="cv-save" ${S.create.voiceLast ? '' : 'disabled'}>💾 Save WAV…</button></div>
+      <div id="cv-status" class="muted small"></div>
+      ${voiceReady ? '' : '<div class="err">Set up the voice engine and a voice model below first.</div>'}
+    </div>
+    <div class="card"><b>Tips</b><ul class="muted small"><li>Turn on <b>🔊 Read aloud</b> in Chat to hear every reply, or click 🔊 on any reply.</li><li>In Code / Game dev mode the AI can make voice lines with <code>generate_speech</code> and save them into your game.</li><li>CustomVoice voices: serena, vivian, uncle_fu, ryan, aiden, ono_anna, sohee, eric, dylan. VoiceDesign lets you describe any voice.</li></ul></div>
+  </div>
+  <details class="set-sec" style="margin-top:16px" ${voiceReady ? '' : 'open'}><summary><b>⚙ Voice setup</b> — ${voiceReady ? '<span class="ok-txt">ready</span>' : '<span class="bad-txt">needs setup</span>'}</summary>
+    <p class="muted small">Engine: <b>qwentts.cpp</b> (portable Windows Vulkan build) ${s.ttsPath ? `<span class="ok-txt">✓ ${esc(s.ttsVariant || '')}</span>` : '<span class="bad-txt">not installed</span>'}</p>
+    <div class="row gap wrap"><button class="small primary" id="cv-eng">Install voice engine (~18 MB)</button><button class="small" id="cv-pickexe">Use existing qwen-tts.exe…</button></div>
+    <h4>Voice model — Qwen3-TTS</h4>
+    <div class="row gap wrap"><button class="small primary" data-vm="1.7b|customvoice">⬇ Named voices 1.7B (best)</button><button class="small" data-vm="0.6b|customvoice">⬇ Named voices 0.6B (fast)</button><button class="small" data-vm="1.7b|voicedesign">⬇ VoiceDesign 1.7B (describe any voice)</button></div>
+    <div class="slot"><span>Talker model</span>${fileOk(v.talker)}<button class="small" data-vslot="talker">Browse…</button></div>
+    <div class="slot"><span>Codec / tokenizer</span>${fileOk(v.codec)}<button class="small" data-vslot="codec">Browse…</button></div>
+    <p id="cv-setup" class="muted small"></p>
+  </details>`}`;
+  if (S.create.tab === 'image') loadGallery();
+  if (S.create.tab === 'music') loadMusicList();
+}
+async function loadGallery() {
+  const g = await api.invoke('media:gallery'); const el = $('#ci-gallery'); if (!el) return;
+  if (!g.length) { el.innerHTML = '<span class="muted">No images yet.</span>'; return; }
+  el.innerHTML = '';
+  for (const it of g.slice(0, 40)) { const url = await api.invoke('fs:readDataUrl', it.path).catch(() => null); if (!url || !$('#ci-gallery')) continue; const img = document.createElement('img'); img.src = url; img.title = baseName(it.path); img.onclick = () => { S.create.last = { path: it.path, url }; renderCreate(); }; el.appendChild(img); }
+}
+const setupMsg = (id, t) => { const el = $(id); if (el) el.textContent = t; };
+$('#view-create').addEventListener('click', async (e) => {
+  const t = e.target.closest('button,[data-rmref]'); if (!t) return;
+  const s = S.settings;
+  if (t.dataset.ctab) { S.create.tab = t.dataset.ctab; return renderCreate(); }
+  if (t.dataset.reveal) return api.invoke('shell:reveal', t.dataset.reveal);
+  if (t.dataset.rmref) { S.create.refs.splice(+t.dataset.rmref, 1); return renderCreate(); }
+  if (t.id === 'ci-folder') return api.invoke('shell:open', await api.invoke('media:dir'));
+  if (t.id === 'ci-addref') { const p = await api.invoke('dialog:pickFile', 'Reference image', [{ name: 'Images', extensions: ['png', 'jpg', 'jpeg', 'webp'] }]); if (p) { S.create.prompt = $('#ci-prompt').value; S.create.refs.push(p); renderCreate(); } return; }
+  if (t.id === 'ci-useref' && S.create.last) { S.create.prompt = $('#ci-prompt').value; S.create.refs = [S.create.last.path]; return renderCreate(); }
+  if (t.id === 'ci-cancel') return api.invoke('media:cancel');
+  if (t.id === 'ci-go') {
+    const prompt = $('#ci-prompt').value.trim(); if (!prompt) return toast('Write a prompt first', 'err');
+    const [w, h] = $('#ci-size').value.split('x').map(Number);
+    Object.assign(S.create, { prompt, size: $('#ci-size').value, busy: true, progress: 'Starting…' }); renderCreate();
+    try {
+      const r = await api.invoke('media:image', { prompt, width: w, height: h, steps: Number($('#ci-steps').value), seed: Number($('#ci-seed').value), refImages: S.create.refs });
+      S.create.last = { path: r.path, url: await api.invoke('fs:readDataUrl', r.path) }; S.create.progress = `Done in ${r.seconds.toFixed(0)}s — saved to ${r.path}`;
+    } catch (err) { S.create.progress = '⚠ ' + cleanErr(err); toast(cleanErr(err), 'err'); }
+    S.create.busy = false; return renderCreate();
+  }
+  if (t.dataset.sd) { setupMsg('#ci-setup', 'Downloading the image engine…'); try { await api.invoke('media:installImage', t.dataset.sd); S.settings = await api.invoke('settings:get'); toast('Image engine installed', 'ok'); renderCreate(); } catch (err) { setupMsg('#ci-setup', '⚠ ' + cleanErr(err)); } return; }
+  if (t.id === 'ci-pickexe') { const p = await api.invoke('dialog:pickFile', 'Select sd-cli.exe', [{ name: 'sd-cli', extensions: ['exe'] }]); if (p) { await setSetting({ sdPath: p, sdVariant: 'custom' }); renderCreate(); } return; }
+  if (t.dataset.ideo) {
+    setupMsg('#ci-setup', 'Finding files on Hugging Face… downloads show in Discover → Downloads.'); $$('[data-ideo]').forEach((b) => (b.disabled = true));
+    try { await api.invoke('media:setupIdeogram', { quality: t.dataset.ideo }); S.settings = await api.invoke('settings:get'); toast('Ideogram 4.6 Dev is ready ✓', 'ok'); renderCreate(); }
+    catch (err) { setupMsg('#ci-setup', '⚠ ' + cleanErr(err)); $$('[data-ideo]').forEach((b) => (b.disabled = false)); }
+    return;
+  }
+  if (t.dataset.slot) { const p = await api.invoke('dialog:pickFile', 'Choose model file', [{ name: 'Models', extensions: ['gguf', 'safetensors', 'ckpt', 'json'] }]); if (p) { await setSetting({ image: { ...(s.image || {}), [t.dataset.slot]: p, ...(t.dataset.slot === 'model' ? { diffusion: '', preset: '' } : {}) } }); renderCreate(); } return; }
+  // voice
+  if (t.id === 'cv-go') {
+    const text = $('#cv-text').value.trim(); if (!text) return toast('Type something to say', 'err');
+    S.create.vtext = text; await saveVoiceOpts(); setupMsg('#cv-status', 'Generating speech…');
+    try { const r = await api.invoke('media:speak', { text }); S.create.voiceLast = r.path; $('#cv-save').disabled = false; setupMsg('#cv-status', 'Playing…'); await playUrl(r.url); setupMsg('#cv-status', 'Done.'); }
+    catch (err) { setupMsg('#cv-status', '⚠ ' + cleanErr(err)); }
+    return;
+  }
+  if (t.id === 'cv-stop') return stopSpeaking();
+  if (t.id === 'cv-save' && S.create.voiceLast) { const p = await api.invoke('dialog:saveFile', 'Save speech', 'speech.wav', [{ name: 'WAV audio', extensions: ['wav'] }]); if (p) { await api.invoke('fs:copy', S.create.voiceLast, p); toast('Saved ' + p, 'ok'); } return; }
+  if (t.id === 'cv-eng') { setupMsg('#cv-setup', 'Downloading the voice engine…'); try { await api.invoke('media:installVoice'); S.settings = await api.invoke('settings:get'); toast('Voice engine installed', 'ok'); renderCreate(); } catch (err) { setupMsg('#cv-setup', '⚠ ' + cleanErr(err)); } return; }
+  if (t.id === 'cv-pickexe') { const p = await api.invoke('dialog:pickFile', 'Select qwen-tts.exe', [{ name: 'qwen-tts', extensions: ['exe'] }]); if (p) { await setSetting({ ttsPath: p, ttsVariant: 'custom' }); renderCreate(); } return; }
+  if (t.dataset.vm) {
+    const [size, mode] = t.dataset.vm.split('|'); setupMsg('#cv-setup', 'Downloading the voice model… (see Discover → Downloads)'); $$('[data-vm]').forEach((b) => (b.disabled = true));
+    try { await api.invoke('media:setupVoice', { size, mode }); S.settings = await api.invoke('settings:get'); toast('Qwen voice ready ✓', 'ok'); renderCreate(); }
+    catch (err) { setupMsg('#cv-setup', '⚠ ' + cleanErr(err)); $$('[data-vm]').forEach((b) => (b.disabled = false)); }
+    return;
+  }
+  if (t.dataset.vslot) { const p = await api.invoke('dialog:pickFile', 'Choose voice model file', [{ name: 'GGUF', extensions: ['gguf'] }]); if (p) { await setSetting({ voice: { ...(s.voice || {}), [t.dataset.vslot]: p, ...(t.dataset.vslot === 'talker' ? { mode: /voicedesign/i.test(p) ? 'voicedesign' : /customvoice/i.test(p) ? 'customvoice' : 'base' } : {}) } }); renderCreate(); } }
+});
+
+const MUSIC_GENRES = ['Pop', 'Rock', 'Hip-hop', 'EDM', 'Lo-fi', 'Jazz', 'Classical / orchestral', 'Epic cinematic', '8-bit chiptune', 'Synthwave', 'Metal', 'Country', 'R&B', 'Reggae', 'Ambient', 'Folk', 'Funk', 'Cartoon / comedy', 'Video-game boss battle', 'Fantasy RPG town'];
+function musicHtml(s) {
+  const m = s.music || {}; const ready = s.aceDir && m.models;
+  const c = S.create;
+  return `
+  <div class="create-grid">
+    <div class="card">
+      <label>Style / description</label><textarea id="cm-prompt" rows="4" placeholder="Upbeat 8-bit chiptune for a platformer level, catchy lead melody, fast drums">${esc(c.mprompt || '')}</textarea>
+      <div class="attachments">${MUSIC_GENRES.map((g) => `<span class="chip" data-genre="${esc(g)}" style="cursor:pointer">${esc(g)}</span>`).join('')}</div>
+      <label class="row gap"><input type="checkbox" id="cm-inst" ${c.minst !== false ? 'checked' : ''}> Instrumental (no vocals)</label>
+      <label>Lyrics (empty = the AI writes them; use [Verse] / [Chorus] tags)</label><textarea id="cm-lyrics" rows="5" ${c.minst !== false ? 'disabled' : ''} placeholder="[Verse]&#10;Running through the pixel night...&#10;[Chorus]&#10;...">${esc(c.mlyrics || '')}</textarea>
+      <div class="row gap"><div style="width:110px"><label>Seconds (0=auto)</label><input id="cm-dur" type="number" min="0" max="600" value="${c.mdur ?? 60}"></div>
+        <div style="width:90px"><label>BPM (0=auto)</label><input id="cm-bpm" type="number" min="0" max="300" value="${c.mbpm ?? 0}"></div>
+        <div style="width:90px"><label>Format</label><select id="cm-fmt"><option ${c.mfmt !== 'wav' ? 'selected' : ''}>mp3</option><option ${c.mfmt === 'wav' ? 'selected' : ''}>wav</option></select></div>
+        <div style="width:110px"><label>Seed (-1 random)</label><input id="cm-seed" type="number" value="-1"></div></div>
+      <div class="row gap"><button class="primary" id="cm-go" ${c.mbusy ? 'disabled' : ''}>🎵 Compose</button><button id="cm-cancel" class="${c.mbusy ? '' : 'hidden'}">■ Cancel</button><button id="cm-stop">⏹ Stop playback</button><div class="spacer"></div><button class="ghost small" id="cm-folder">📂 Music folder</button></div>
+      <div class="bar"><div id="cm-bar" style="width:0"></div></div><div id="cm-status" class="muted small">${esc(c.mprogress || '')}</div>
+      ${ready ? '' : '<div class="err">Set up the music engine and model below first.</div>'}
+    </div>
+    <div class="card"><b>Latest</b>${c.mlast ? `<p class="small">${esc(baseName(c.mlast.path))}</p><audio controls src="${c.mlast.url}" style="width:100%"></audio>${c.mlast.lyrics && c.mlast.lyrics !== '[Instrumental]' ? `<pre class="small" style="white-space:pre-wrap;max-height:240px;overflow:auto">${esc(c.mlast.lyrics)}</pre>` : ''}<button class="small" data-reveal="${esc(c.mlast.path)}">Show file</button>` : '<p class="muted small">Your song appears here.</p>'}
+      <p class="muted small">The AI can compose too: with 🎨 Media on in Chat, or in Code/Game mode, ask e.g. “make a cartoon about a robot cat with voices and a theme song” or “add boss music to my Unreal project”.</p></div>
+  </div>
+  <details class="set-sec" style="margin-top:16px" ${ready && s.ffmpegPath ? '' : 'open'}><summary><b>⚙ Music &amp; video setup</b> — ${ready ? '<span class="ok-txt">ready</span>' : '<span class="bad-txt">needs setup</span>'}</summary>
+    <p class="muted small">Engine: <b>acestep.cpp</b> (ACE-Step 1.5) ${s.aceDir ? `<span class="ok-txt">✓ ${esc(s.aceVariant || '')}</span>` : '<span class="bad-txt">not installed</span>'}</p>
+    <div class="row gap wrap"><button class="small ${S.gpu && S.gpu.gpus.some((g) => g.vendor === 'nvidia') ? 'primary' : ''}" data-ace="cuda">Install NVIDIA CUDA</button><button class="small" data-ace="vulkan">Install Vulkan (any GPU)</button><button class="small" data-ace="cpu">Install CPU only</button><button class="small" id="cm-pickexe">Use existing ace-lm.exe…</button></div>
+    <h4>Model — ACE-Step 1.5 (GGUF)</h4>
+    <p class="muted small">Downloads the song-writer LM, text encoder, DiT (turbo) and VAE into ${esc(m.models || 'models\\\\music\\\\ace-step')}. Commercial use allowed (MIT licence).</p>
+    <div class="row gap wrap"><button class="primary small" data-acem="auto">⬇ Download ACE-Step 1.5 (best for my GPU)</button><button class="small" data-acem="0.6b">Small LM 0.6B (fast, 4–6 GB)</button><button class="small" data-acem="1.7b">LM 1.7B (balanced)</button><button class="small" data-acem="4b">LM 4B (best lyrics, 16 GB+)</button></div>
+    <div class="slot"><span>Models folder</span>${fileOk(m.models)}<button class="small" id="cm-pickdir">Browse…</button></div>
+    <h4>Video maker — ffmpeg</h4>
+    <p class="muted small">Needed for <code>make_video</code> (cartoons, trailers, cutscenes). ${s.ffmpegPath ? `<span class="ok-txt">✓ ${esc(baseName(s.ffmpegPath))}</span>` : '<span class="bad-txt">not installed</span>'}</p>
+    <div class="row gap wrap"><button class="small primary" id="cm-ffmpeg">Install ffmpeg (~90 MB)</button><button class="small" id="cm-pickff">Use existing ffmpeg.exe…</button></div>
+    <p id="cm-setup" class="muted small"></p>
+  </details>
+  <h3>Songs</h3><div id="cm-list" class="muted small">Loading…</div>`;
+}
+async function loadMusicList() {
+  const l = await api.invoke('media:musicList'); const el = $('#cm-list'); if (!el) return;
+  el.innerHTML = l.length ? l.map((x) => `<div class="slot"><span>${esc(x.name)}</span><button class="small" data-playm="${esc(x.path)}">▶ Play</button><button class="small" data-reveal="${esc(x.path)}">Show</button></div>`).join('') : 'No songs yet.';
+}
+function saveMusicForm() {
+  if (!$('#cm-prompt')) return;
+  Object.assign(S.create, { mprompt: $('#cm-prompt').value, minst: $('#cm-inst').checked, mlyrics: $('#cm-lyrics').value, mdur: Number($('#cm-dur').value), mbpm: Number($('#cm-bpm').value), mfmt: $('#cm-fmt').value });
+}
+$('#view-create').addEventListener('click', async (e) => {
+  const t = e.target.closest('button,[data-genre]'); if (!t || !$('#cm-prompt')) return;
+  if (t.dataset.genre) { const p = $('#cm-prompt'); p.value = (p.value.trim() ? p.value.trim() + ', ' : '') + t.dataset.genre; return; }
+  if (t.dataset.playm) { stopSpeaking(); return playUrl(await api.invoke('media:audioUrl', t.dataset.playm)); }
+  if (t.id === 'cm-stop') return stopSpeaking();
+  if (t.id === 'cm-cancel') return api.invoke('media:cancel');
+  if (t.id === 'cm-folder') return api.invoke('shell:open', (await api.invoke('media:dir')) + (S.sys.platform === 'win32' ? '\\music' : '/music'));
+  if (t.id === 'cm-go') {
+    saveMusicForm(); const c = S.create;
+    if (!c.mprompt.trim()) return toast('Describe the music first', 'err');
+    Object.assign(c, { mbusy: true, mprogress: 'Starting…' }); renderCreate();
+    try {
+      const r = await api.invoke('media:music', { prompt: c.mprompt, instrumental: c.minst, lyrics: c.minst ? '' : c.mlyrics, duration: c.mdur, bpm: c.mbpm, format: c.mfmt, seed: Number($('#cm-seed').value) });
+      c.mlast = r; c.mprogress = `Done in ${r.seconds.toFixed(0)}s — saved to ${r.path}`;
+    } catch (err) { c.mprogress = '⚠ ' + cleanErr(err); toast(cleanErr(err), 'err'); }
+    c.mbusy = false; await renderCreate();
+    if (S.create.mlast && $('#view-create audio')) $('#view-create audio').play().catch(() => {});
+    return;
+  }
+  if (t.dataset.ace) { saveMusicForm(); setupMsg('#cm-setup', 'Downloading the music engine…'); try { await api.invoke('media:installMusic', t.dataset.ace); S.settings = await api.invoke('settings:get'); toast('Music engine installed', 'ok'); renderCreate(); } catch (err) { setupMsg('#cm-setup', '⚠ ' + cleanErr(err)); } return; }
+  if (t.id === 'cm-pickexe') { saveMusicForm(); try { if (await api.invoke('media:useMusicEngine')) { S.settings = await api.invoke('settings:get'); renderCreate(); } } catch (err) { setupMsg('#cm-setup', '⚠ ' + cleanErr(err)); } return; }
+  if (t.dataset.acem) {
+    saveMusicForm(); setupMsg('#cm-setup', 'Finding files on Hugging Face… downloads show in Discover → Downloads.'); $$('[data-acem]').forEach((b) => (b.disabled = true));
+    try { await api.invoke('media:setupMusic', { lm: t.dataset.acem }); S.settings = await api.invoke('settings:get'); toast('ACE-Step 1.5 is ready ✓', 'ok'); renderCreate(); }
+    catch (err) { setupMsg('#cm-setup', '⚠ ' + cleanErr(err)); $$('[data-acem]').forEach((b) => (b.disabled = false)); }
+    return;
+  }
+  if (t.id === 'cm-pickdir') { saveMusicForm(); const d = await api.invoke('dialog:pickDir', 'Folder with the ACE-Step GGUF files'); if (d) { await setSetting({ music: { ...(S.settings.music || {}), models: d } }); renderCreate(); } return; }
+  if (t.id === 'cm-ffmpeg') { saveMusicForm(); setupMsg('#cm-setup', 'Downloading ffmpeg…'); try { await api.invoke('media:installFfmpeg'); S.settings = await api.invoke('settings:get'); toast('ffmpeg installed', 'ok'); renderCreate(); } catch (err) { setupMsg('#cm-setup', '⚠ ' + cleanErr(err)); } return; }
+  if (t.id === 'cm-pickff') { saveMusicForm(); const p = await api.invoke('dialog:pickFile', 'Select ffmpeg.exe', [{ name: 'ffmpeg', extensions: ['exe'] }]); if (p) { await setSetting({ ffmpegPath: p }); renderCreate(); } }
+});
+async function saveVoiceOpts() {
+  const v = { ...(S.settings.voice || {}) };
+  if ($('#cv-speaker')) v.speaker = $('#cv-speaker').value; if ($('#cv-lang')) v.lang = $('#cv-lang').value; if ($('#cv-instruct')) v.instruct = $('#cv-instruct').value;
+  await setSetting({ voice: v });
+}
+$('#view-create').addEventListener('change', async (e) => {
+  if (['cv-speaker', 'cv-lang', 'cv-instruct'].includes(e.target.id)) saveVoiceOpts();
+  if (e.target.id === 'ci-offload' || e.target.id === 'ci-extra') await setSetting({ image: { ...(S.settings.image || {}), offload: $('#ci-offload').checked, extra: $('#ci-extra').value } });
+  if (e.target.id === 'cm-inst') { $('#cm-lyrics').disabled = e.target.checked; }
+  if (e.target.id === 'ci-steps') await setSetting({ image: { ...(S.settings.image || {}), steps: Number(e.target.value) } });
+});
+api.on('media-progress', (p) => {
+  if (p.kind === 'music') {
+    S.create.mprogress = p.text || '';
+    const st = $('#cm-status'); if (st) st.textContent = S.create.mprogress;
+    const bar = $('#cm-bar'); if (bar && p.total) bar.style.width = (p.step / p.total * 100).toFixed(0) + '%';
+    if (bar && p.state === 'done') bar.style.width = '100%';
+    return;
+  }
+  if (p.kind !== 'image') return;
+  S.create.progress = p.text || '';
+  const st = $('#ci-status'); if (st) st.textContent = S.create.progress;
+  const bar = $('#ci-bar'); if (bar && p.total) bar.style.width = (p.step / p.total * 100).toFixed(0) + '%';
+  if (bar && p.state === 'done') bar.style.width = '100%';
+});
+api.on('media-log', (m) => { setupMsg('#ci-setup', m); setupMsg('#cm-setup', m); });
+api.on('settings-changed', (s) => { S.settings = s; });
+
 // ---------------------------------------------------------------- init
 (async function init() {
   S.settings = await api.invoke('settings:get');
@@ -1028,6 +1315,8 @@ $$('.skills-btn').forEach((b) => (b.onclick = openSkills));
   fillOpenWith();
   await loadSkills();
   S.gpu = await api.invoke('gpu:detect').catch(() => null);
+  { const vr = S.gpu && Math.max(0, ...S.gpu.gpus.map((g) => g.vramGB || 0)); if (vr) setSetting({ gpuVramGB: vr }); }
+  $('#tg-speak').checked = !!S.settings.autoSpeak;
   bindPanel();
   if (!S.settings.enginePath) {
     const rec = (S.gpu && S.gpu.recommended) || 'vulkan';

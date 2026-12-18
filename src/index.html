@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https:; script-src 'self'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https:; media-src 'self' data: blob:; script-src 'self'">
 <title>Local LLM Studio</title>
 <link rel="stylesheet" href="styles.css">
 </head>
@@ -12,6 +12,7 @@
     <div class="logo" title="Local LLM Studio">◆</div>
     <button data-view="chat" title="Chat"><i data-icon="chat"></i><span>Chat</span></button>
     <button data-view="code" title="Code (offline vibe coding)"><i data-icon="code"></i><span>Code</span></button>
+    <button data-view="create" title="Create images &amp; voices offline"><i data-icon="brush"></i><span>Create</span></button>
     <button data-view="game" title="Game Studio"><i data-icon="game"></i><span>Games</span></button>
     <button data-view="discover" title="Discover &amp; download models"><i data-icon="search"></i><span>Discover</span><b id="dl-badge" class="badge hidden"></b></button>
     <button data-view="models" title="My Models"><i data-icon="box"></i><span>Models</span></button>
@@ -52,6 +53,8 @@
             <label class="chip"><input type="checkbox" id="tg-pc"> 🖥 PC tools</label>
             <label class="chip" title="Let the AI see the screen and use the mouse &amp; keyboard to operate any app"><input type="checkbox" id="tg-ctl"> 🖱 Control PC</label>
             <label class="chip"><input type="checkbox" id="tg-web" checked> 🌐 Web</label>
+            <label class="chip" title="Let the AI create images (Ideogram) and speech (Qwen voice)"><input type="checkbox" id="tg-media" checked> 🎨 Media</label>
+            <label class="chip" title="Read every reply aloud with the Qwen voice"><input type="checkbox" id="tg-speak"> 🔊 Read aloud</label>
             <div class="spacer"></div>
             <button id="chat-send" class="primary">Send ➤</button>
             <button id="chat-stop" class="danger hidden">■ Stop</button>
@@ -116,6 +119,11 @@
             <button id="code-send" class="primary">Send ➤</button><button id="code-stop" class="danger hidden">■ Stop</button></div>
         </div>
       </aside>
+    </section>
+
+    <!-- CREATE -->
+    <section id="view-create" class="view scroll">
+      <div class="page" id="create-page"></div>
     </section>
 
     <!-- GAME STUDIO -->

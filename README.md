@@ -15,6 +15,8 @@ A desktop app for running AI models **locally and offline** on Windows, with ful
 - **Code (offline vibe coding)**: a project file tree, an editor, a terminal, Run / Preview, and an AI coder that writes complete files, runs commands, previews HTML and can also use other apps on the PC.
 - **Game Studio**: detects Godot, Unity, Unreal, Blender, GameMaker, RPG Maker, Aseprite, Krita and more. Creates HTML5 / Godot 4 / pygame projects, lets the AI build the game, and opens the project in your engine.
 - **🧩 Skills**: upload skill files (`SKILL.md`, `.md`, `.txt`, `.zip`, `.skill`, or a whole skill folder) with the 🧩 Skills button or by drag and drop, or write your own. Type **/** in any message box to pick a skill; it stays active for that conversation (remove it with ✕). With tools on, the AI can also load a matching skill by itself. Uploading a skill with the same name updates it.
+- **🎨 Create (offline media)**: images with **Ideogram 4.6 Dev** (stable-diffusion.cpp, GGUF), speech with the **Qwen3-TTS** voice (qwentts.cpp; 9 named voices or describe any voice), and songs or soundtracks in any genre, with sung lyrics or instrumental, with **ACE-Step 1.5** (acestep.cpp). Each has one-click engine and model setup, and the 🔊 button reads any chat reply aloud.
+- **AI-made cartoons and game assets**: with 🎨 Media on (Chat) or in Code / Game mode, the main model calls `generate_image`, `generate_speech` and `generate_music` itself. `make_video` turns scenes (image + voice line) plus background music into an MP4 cartoon, trailer or cutscene (ffmpeg). `send_assets_to_engine` puts the files into an **Unreal** (Content/AI_Assets + a Python import script), **Unity** (Assets/AI_Assets), **Godot** (res://ai_assets) or **Blender** project. `run_engine_script` runs Unreal / Blender Python or Godot GDScript, and screen control can drive any other editor.
 - Asks for approval before risky actions (running commands, deleting, writing outside projects). Auto-approve is available in Settings.
 
 ## Use
@@ -22,6 +24,8 @@ A desktop app for running AI models **locally and offline** on Windows, with ful
 2. On first launch, click **Install** for the recommended engine. This is a one-time download from GitHub; after that everything works offline.
 3. Go to **Discover** and download a model, or import `.gguf` files you already have in **My Models**.
 4. Pick the model at the top, press **Load**, and chat.
+
+Media setup: open **🎨 Create → Image / Voice / Music → Setup**, install the engine and download the model (one time). Engines come from GitHub releases and the acestep.cpp author's Windows build page; models come from Hugging Face.
 
 Models are stored in `%USERPROFILE%\LocalLLMStudio\models` and projects in `%USERPROFILE%\LocalLLMStudio\projects` (both can be changed in Settings).
 

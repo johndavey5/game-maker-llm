@@ -1,0 +1,413 @@
+// Offline image creation (stable-diffusion.cpp running Ideogram 4.6 Dev or any supported model)
+// and voice creation (qwen-tts.exe running Qwen3-TTS GGUF voices).
+const path = require('path');
+const fs = require('fs');
+const fsp = fs.promises;
+const os = require('os');
+const { spawn } = require('child_process');
+
+const IS_WIN = process.platform === 'win32';
+const UA = 'LocalLLMStudio/1.0';
+let D = null; // deps from main: { dataDir, settings(), save(patch), send, download, extractZip, findFile }
+function init(deps) { D = deps; }
+
+const S = () => D.settings();
+const mediaDir = () => S().mediaDir || path.join(os.homedir(), 'Pictures', 'LocalLLMStudio');
+const exists = (p) => { try { return !!p && fs.existsSync(p); } catch { return false; } };
+const hfHeaders = () => ({ 'User-Agent': UA, ...(S().hfToken ? { Authorization: 'Bearer ' + S().hfToken } : {}) });
+
+// ---------------------------------------------------------------- engines
+async function latestRelease(repo) {
+  const r = await fetch(`https://api.github.com/repos/${repo}/releases/latest`, { headers: { 'User-Agent': UA, Accept: 'application/vnd.github+json' } });
+  if (!r.ok) throw new Error(`GitHub (${repo}): HTTP ${r.status}`);
+  return r.json();
+}
+async function installFromRelease(repo, patterns, dirName, exeNames, idPrefix) {
+  const rel = await latestRelease(repo);
+  const dir = path.join(D.dataDir, 'engine', dirName);
+  await fsp.rm(dir, { recursive: true, force: true });
+  let got = 0;
+  for (const [i, pat] of patterns.entries()) {
+    const asset = rel.assets.find((a) => pat.test(a.name) && !(i === 0 && /^cudart/i.test(a.name)));
+    if (!asset) { if (i === 0) throw new Error(`No matching Windows build in ${repo} release ${rel.tag_name}. Files: ${rel.assets.map((a) => a.name).join(', ')}`); continue; }
+    const zip = path.join(D.dataDir, 'engine', asset.name);
+    await D.download(asset.browser_download_url, zip, idPrefix + asset.name);
+    await D.extractZip(zip, dir); await fsp.rm(zip, { force: true }); got++;
+  }
+  for (const n of exeNames) { const exe = await D.findFile(dir, n); if (exe) return { exe, version: rel.tag_name, got }; }
+  throw new Error(`${exeNames.join(' / ')} not found in the downloaded archive`);
+}
+async function installImageEngine(variant) {
+  const pats = {
+    cuda12: [/win.*cuda.*x64\.zip$/i, /^cudart.*win.*cu.*12.*\.zip$/i],
+    vulkan: [/win.*vulkan.*x64\.zip$/i],
+    rocm: [/win.*(rocm|hip).*x64\.zip$/i],
+    cpu: [/win.*avx2.*x64\.zip$/i],
+  }[variant];
+  if (!pats) throw new Error('Unknown image engine variant ' + variant);
+  const r = await installFromRelease('leejet/stable-diffusion.cpp', pats, 'sd-' + variant, ['sd-cli.exe', 'sd.exe'], 'engine:');
+  D.save({ sdPath: r.exe, sdVariant: `${variant} (${r.version})` });
+  return r;
+}
+async function installVoiceEngine() {
+  // qwentts.cpp publishes no binaries; this is a portable Vulkan build of the unmodified upstream source.
+  const r = await installFromRelease('Haywire1337/qwentts-windows', [/qwentts.*win.*x64.*\.zip$/i], 'qwentts', ['qwen-tts.exe'], 'engine:');
+  D.save({ ttsPath: r.exe, ttsVariant: `Vulkan (${r.version})` });
+  return r;
+}
+
+// ---------------------------------------------------------------- model setup (Hugging Face)
+async function hfList(repo) {
+  const out = [];
+  async function tree(p) {
+    const r = await fetch(`https://huggingface.co/api/models/${repo}/tree/main${p ? '/' + p : ''}`, { headers: hfHeaders() });
+    if (r.status === 401 || r.status === 403) throw new Error(`${repo} is gated: open https://huggingface.co/${repo}, accept the terms, and put your Hugging Face token in Settings.`);
+    if (!r.ok) throw new Error(`Hugging Face ${repo}: HTTP ${r.status}`);
+    for (const f of await r.json()) { if (f.type === 'directory') await tree(f.path); else out.push({ path: f.path, size: (f.lfs && f.lfs.size) || f.size }); }
+  }
+  await tree('');
+  return out;
+}
+async function hfGet(repo, file, sub, flatDir) {
+  const dest = flatDir ? path.join(flatDir, path.basename(file)) : path.join(S().modelsDir, sub, repo.replace('/', '__'), ...file.split('/'));
+  if (exists(dest)) return dest;
+  const url = `https://huggingface.co/${repo}/resolve/main/${file.split('/').map(encodeURIComponent).join('/')}?download=true`;
+  return D.download(url, dest, `${repo}/${file}`, S().hfToken ? { Authorization: 'Bearer ' + S().hfToken } : {});
+}
+const pickQuant = (files, prefs) => { for (const q of prefs) { const f = files.find((x) => x.path.toUpperCase().includes(q)); if (f) return f; } return files[0]; };
+
+async function setupIdeogram({ quality = 'auto' } = {}) {
+  const vram = Number(S().gpuVramGB || 0);
+  const log = (m) => D.send('media-log', m);
+  // 1) diffusion model (GGUF quantized by the stable-diffusion.cpp author)
+  log('Finding Ideogram 4.6 Dev model files…');
+  const dm = (await hfList('leejet/Ideogram-4.6-dev-GGUF')).filter((f) => /\.gguf$/i.test(f.path));
+  if (!dm.length) throw new Error('No GGUF files found in leejet/Ideogram-4.6-dev-GGUF');
+  const prefs = quality === 'high' || (quality === 'auto' && vram >= 16) ? ['Q8_0', 'Q6_K', 'Q5_K', 'Q4_K', 'Q4_0'] : ['Q4_K_M', 'Q4_K', 'Q4_0', 'Q5_K', 'Q3_K', 'Q8_0'];
+  const dFile = pickQuant(dm, prefs);
+  // 2) text encoder Qwen3-VL-8B-Instruct (GGUF, not the vision projector)
+  const te = (await hfList('unsloth/Qwen3-VL-8B-Instruct-GGUF')).filter((f) => /\.gguf$/i.test(f.path) && !/mmproj/i.test(f.path));
+  const tFile = pickQuant(te, ['Q4_K_M', 'Q4_K_S', 'Q5_K_M', 'Q8_0']);
+  // 3) VAE: try ungated sources first, then the official (gated) repos
+  let vae = null;
+  const vaeSources = [
+    ['leejet/Ideogram-4.6-dev-GGUF', /(^|\/)(flux2_ae|ae|vae.*)\.(safetensors|gguf)$/i],
+    ['ideogram-ai/Ideogram-4.6-dev', /^vae\/diffusion_pytorch_model\.safetensors$/i],
+    ['black-forest-labs/FLUX.2-dev', /(^|\/)(flux2_ae|ae)\.safetensors$/i],
+  ];
+  const vaeErrors = [];
+  for (const [repo, re] of vaeSources) {
+    try { const f = (await hfList(repo)).find((x) => re.test(x.path)); if (f) { vae = [repo, f]; break; } } catch (e) { vaeErrors.push(e.message); }
+  }
+  if (!vae) throw new Error('Could not get the FLUX.2 VAE. ' + vaeErrors.join(' '));
+  log(`Downloading: ${dFile.path}, ${tFile.path}, ${vae[1].path}`);
+  const [d, t, v] = await Promise.all([hfGet('leejet/Ideogram-4.6-dev-GGUF', dFile.path, 'image'), hfGet('unsloth/Qwen3-VL-8B-Instruct-GGUF', tFile.path, 'image'), hfGet(vae[0], vae[1].path, 'image')]);
+  const image = { ...(S().image || {}), preset: 'ideogram46', diffusion: d, llm: t, vae: v, model: '', steps: 12, cfg: 1 };
+  D.save({ image });
+  return image;
+}
+async function setupVoice({ size = '1.7b', mode = 'customvoice' } = {}) {
+  const files = (await hfList('Serveurperso/Qwen3-TTS-GGUF')).filter((f) => /\.gguf$/i.test(f.path));
+  const talkers = files.filter((f) => new RegExp(`talker-${size.replace('.', '\\.')}-${mode}`, 'i').test(f.path));
+  if (!talkers.length) throw new Error(`No ${size} ${mode} voice model found. Files: ${files.map((f) => f.path).join(', ')}`);
+  const talker = pickQuant(talkers, ['Q8_0', 'Q4_K_M']);
+  const codec = pickQuant(files.filter((f) => /tokenizer/i.test(f.path)), ['Q8_0', 'F32', 'F16']);
+  const [t, c] = await Promise.all([hfGet('Serveurperso/Qwen3-TTS-GGUF', talker.path, 'voice'), hfGet('Serveurperso/Qwen3-TTS-GGUF', codec.path, 'voice')]);
+  const voice = { ...(S().voice || {}), talker: t, codec: c, mode };
+  D.save({ voice });
+  return voice;
+}
+
+// ---------------------------------------------------------------- run helpers
+let current = new Set();
+function run(exe, args, { stdin, onLine, timeoutMs = 60 * 60 * 1000 } = {}) {
+  return new Promise((resolve, reject) => {
+    const p = spawn(exe, args, { cwd: path.dirname(exe), windowsHide: true });
+    current.add(p);
+    let out = '';
+    const t = setTimeout(() => { try { p.kill(); } catch {} }, timeoutMs);
+    const feed = (d) => { const s = String(d); out = (out + s).slice(-20000); s.split(/[\r\n]+/).filter(Boolean).forEach((l) => onLine && onLine(l)); };
+    p.stdout.on('data', feed); p.stderr.on('data', feed);
+    p.on('error', (e) => { clearTimeout(t); current.delete(p); reject(e); });
+    p.on('close', (code) => { clearTimeout(t); current.delete(p); code === 0 ? resolve(out) : reject(new Error(`${path.basename(exe)} failed (exit ${code}):\n${out.split('\n').slice(-12).join('\n')}`)); });
+    if (stdin != null) { p.stdin.write(stdin); p.stdin.end(); }
+  });
+}
+function cancel() { for (const p of current) { try { p.kill(); } catch {} if (IS_WIN && p.pid) spawn('taskkill', ['/pid', String(p.pid), '/T', '/F'], { windowsHide: true }).on('error', () => {}); } current.clear(); return true; }
+const stamp = () => new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
+const safeName = (s) => String(s).replace(/[^\w\- ]+/g, '').trim().slice(0, 40).replace(/\s+/g, '_') || 'image';
+
+// ---------------------------------------------------------------- image generation
+let imgBusy = false;
+async function generateImage(o = {}) {
+  const exe = S().sdPath;
+  if (!exists(exe)) throw new Error('The image engine is not installed. Open 🎨 Create → Image → Setup and click Install.');
+  const im = S().image || {};
+  if (!exists(im.diffusion) && !exists(im.model)) throw new Error('No image model set up. Open 🎨 Create → Image → Setup and download Ideogram 4.6 Dev (or choose a model file).');
+  if (imgBusy) throw new Error('An image is already being generated. Wait for it to finish.');
+  const prompt = String(o.prompt || '').trim(); if (!prompt) throw new Error('Empty prompt');
+  const w = Math.max(256, Math.round((Number(o.width) || im.width || 1024) / 16) * 16);
+  const h = Math.max(256, Math.round((Number(o.height) || im.height || 1024) / 16) * 16);
+  let out = o.path ? path.resolve(o.cwd || mediaDir(), o.path) : path.join(mediaDir(), `${stamp()}_${safeName(prompt)}.png`);
+  if (!/\.(png|jpe?g)$/i.test(out)) out += '.png';
+  await fsp.mkdir(path.dirname(out), { recursive: true });
+  const args = [];
+  if (exists(im.diffusion)) {
+    args.push('--diffusion-model', im.diffusion);
+    if (exists(im.uncond)) args.push('--uncond-diffusion-model', im.uncond);
+    if (exists(im.llm)) args.push('--llm', im.llm);
+    if (exists(im.clip)) args.push('--clip_l', im.clip);
+    if (exists(im.t5)) args.push('--t5xxl', im.t5);
+  } else args.push('-m', im.model);
+  if (exists(im.vae)) args.push('--vae', im.vae);
+  args.push('-p', prompt);
+  if (o.negative) args.push('-n', String(o.negative));
+  args.push('--steps', String(Number(o.steps) || im.steps || 12), '--cfg-scale', String(Number(o.cfg) || im.cfg || (im.preset === 'ideogram46' ? 1 : 7)));
+  args.push('-W', String(w), '-H', String(h), '-s', String(o.seed != null && o.seed !== '' ? Number(o.seed) : -1), '-o', out);
+  for (const r of o.refImages || []) if (exists(r)) args.push('--ref-image', r);
+  if (im.offload !== false) args.push('--offload-to-cpu');
+  if (im.extra) args.push(...String(im.extra).match(/"[^"]*"|\S+/g).map((x) => x.replace(/^"|"$/g, '')));
+  imgBusy = true;
+  const t0 = Date.now();
+  D.send('media-progress', { kind: 'image', state: 'start', text: 'Loading models…' });
+  try {
+    await run(exe, args, {
+      onLine: (l) => {
+        const m = l.match(/(\d+)\/(\d+)\s*-\s*([\d.]+)\s*(s\/it|it\/s)/);
+        if (m) D.send('media-progress', { kind: 'image', state: 'step', step: +m[1], total: +m[2], text: `Step ${m[1]}/${m[2]} · ${m[3]} ${m[4]}` });
+        else if (/load|decod|vae|encod|sampling/i.test(l)) D.send('media-progress', { kind: 'image', state: 'info', text: l.replace(/^\[\w+\s*\]\s*/, '').slice(0, 120) });
+      },
+    });
+  } finally { imgBusy = false; }
+  if (!exists(out)) throw new Error('The engine finished but no image was written.');
+  D.send('media-progress', { kind: 'image', state: 'done', text: `Done in ${((Date.now() - t0) / 1000).toFixed(0)}s`, path: out });
+  return { path: out, seconds: (Date.now() - t0) / 1000, width: w, height: h };
+}
+
+// ---------------------------------------------------------------- speech
+const SPEAKERS = ['serena', 'vivian', 'uncle_fu', 'ryan', 'aiden', 'ono_anna', 'sohee', 'eric', 'dylan'];
+const LANGS = ['English', 'Chinese', 'Japanese', 'Korean', 'German', 'French', 'Russian', 'Portuguese', 'Spanish', 'Italian'];
+async function speak(o = {}) {
+  const exe = S().ttsPath;
+  if (!exists(exe)) throw new Error('The voice engine is not installed. Open 🎨 Create → Voice → Setup and click Install.');
+  const v = S().voice || {};
+  if (!exists(v.talker) || !exists(v.codec)) throw new Error('No voice model set up. Open 🎨 Create → Voice → Setup and download a Qwen3-TTS voice.');
+  const text = String(o.text || '').trim(); if (!text) throw new Error('Nothing to say');
+  let out = o.path ? path.resolve(o.cwd || mediaDir(), o.path) : path.join(D.dataDir, 'speech', `${stamp()}-${Math.random().toString(36).slice(2, 6)}.wav`);
+  if (!/\.wav$/i.test(out)) out += '.wav';
+  await fsp.mkdir(path.dirname(out), { recursive: true });
+  const args = ['--model', v.talker, '--codec', v.codec, '--lang', o.language || v.lang || 'English', '-o', out];
+  const mode = v.mode || (/voicedesign/i.test(v.talker) ? 'voicedesign' : /customvoice/i.test(v.talker) ? 'customvoice' : 'base');
+  if (mode === 'customvoice') args.push('--speaker', o.speaker || v.speaker || 'vivian');
+  if (mode === 'voicedesign') args.push('--instruct', o.instruct || v.instruct || 'female, young adult, warm and friendly');
+  if (mode === 'base' && exists(o.refWav || v.refWav)) args.push('--ref-wav', o.refWav || v.refWav, '--ref-text', o.refText || v.refText || '');
+  await run(exe, args, { stdin: text, timeoutMs: 10 * 60 * 1000 });
+  if (!exists(out)) throw new Error('The voice engine finished but no audio was written.');
+  return { path: out };
+}
+// keep the speech cache small
+async function cleanSpeech() {
+  const dir = path.join(D.dataDir, 'speech');
+  try { const files = (await fsp.readdir(dir)).sort(); for (const f of files.slice(0, Math.max(0, files.length - 60))) await fsp.rm(path.join(dir, f), { force: true }); } catch {}
+}
+
+// ---------------------------------------------------------------- music (ACE-Step 1.5 via acestep.cpp)
+const ACE_WIN_URL = 'https://www.serveurperso.com/temp/acestep.cpp-win64/';
+const musicModelsDir = () => path.join(S().modelsDir, 'music', 'ace-step');
+function links(html, base) {
+  const out = [];
+  for (const m of String(html).matchAll(/href\s*=\s*["']([^"'#?]+)["']/gi)) {
+    const u = new URL(m[1], base).href;
+    if (u.startsWith(base) && u !== base && !out.includes(u)) out.push(u);
+  }
+  return out;
+}
+const VARIANT_RE = { cuda: /cuda|cu1\d|nvidia/i, vulkan: /vulkan|vk/i, cpu: /cpu|avx/i, all: /all|full/i };
+async function installMusicEngine(variant = 'cuda') {
+  const dir = path.join(D.dataDir, 'engine', 'acestep');
+  const zips = [];
+  // 1) GitHub releases (if the author publishes them)
+  try {
+    const rel = await latestRelease('ServeurpersoCom/acestep.cpp');
+    for (const a of rel.assets || []) if (/win/i.test(a.name) && /\.zip$/i.test(a.name)) zips.push({ name: a.name, url: a.browser_download_url, ver: rel.tag_name });
+  } catch {}
+  // 2) the author's pre-built Windows binaries page
+  let files = [];
+  if (!zips.length) {
+    const get = async (u) => { const r = await fetch(u, { headers: { 'User-Agent': UA } }); if (!r.ok) throw new Error(`${u}: HTTP ${r.status}`); return r.text(); };
+    let base = ACE_WIN_URL, ls = links(await get(base), base);
+    const subdirs = ls.filter((u) => u.endsWith('/'));
+    if (!ls.some((u) => /\.(zip|exe)$/i.test(u)) && subdirs.length) {
+      const pick = subdirs.find((u) => VARIANT_RE[variant] && VARIANT_RE[variant].test(u)) || subdirs.find((u) => VARIANT_RE.all.test(u)) || subdirs[subdirs.length - 1];
+      base = pick; ls = links(await get(base), base);
+    }
+    for (const u of ls) if (/\.zip$/i.test(u)) zips.push({ name: decodeURIComponent(u.split('/').pop()), url: u, ver: 'prebuilt' });
+    if (!zips.length) files = ls.filter((u) => /\.(exe|dll|cmd|bat)$/i.test(u));
+  }
+  await fsp.rm(dir, { recursive: true, force: true }); await fsp.mkdir(dir, { recursive: true });
+  let version = 'prebuilt';
+  if (zips.length) {
+    const z = zips.find((x) => VARIANT_RE[variant] && VARIANT_RE[variant].test(x.name)) || zips.find((x) => VARIANT_RE.all.test(x.name)) || zips[0];
+    const zip = path.join(D.dataDir, 'engine', z.name);
+    await D.download(z.url, zip, 'engine:' + z.name);
+    await D.extractZip(zip, dir); await fsp.rm(zip, { force: true }); version = `${z.name} (${z.ver})`;
+  } else if (files.length) {
+    for (const u of files) await D.download(u, path.join(dir, decodeURIComponent(u.split('/').pop())), 'engine:' + u.split('/').pop());
+  } else throw new Error(`No Windows build found at ${ACE_WIN_URL}. Build acestep.cpp yourself and use "Choose folder…" to point at ace-lm.exe.`);
+  return useMusicEngine(await D.findFile(dir, 'ace-lm.exe'), `${variant} – ${version}`);
+}
+function useMusicEngine(lmExe, label) {
+  if (!exists(lmExe)) throw new Error('ace-lm.exe not found');
+  const synth = path.join(path.dirname(lmExe), 'ace-synth.exe');
+  if (!exists(synth)) throw new Error('ace-synth.exe not found next to ace-lm.exe');
+  D.save({ aceDir: path.dirname(lmExe), aceVariant: label || 'custom' });
+  return { exe: lmExe, version: label };
+}
+
+// classify the GGUF files of Serveurperso/ACE-Step-1.5-GGUF by role
+function aceRole(f) {
+  const n = path.basename(f).toLowerCase();
+  if (/vae/.test(n)) return 'vae';
+  if (/embed|text[-_]?enc|qwen3-0\.6b-emb|umt5|t5/.test(n)) return 'text';
+  if (/(^|[-_])lm[-_]|5hz|[-_]lm\b|acestep-5hz/.test(n)) return 'lm';
+  if (/dit|turbo|sft|base|v1\.?5/.test(n)) return 'dit';
+  return 'other';
+}
+async function setupMusic({ lm = 'auto', dit = 'turbo' } = {}) {
+  const vram = Number(S().gpuVramGB || 0);
+  const repo = 'Serveurperso/ACE-Step-1.5-GGUF';
+  const log = (m) => D.send('media-log', m);
+  log('Finding ACE-Step 1.5 model files…');
+  const files = (await hfList(repo)).filter((f) => /\.gguf$/i.test(f.path));
+  const by = (role) => files.filter((f) => aceRole(f.path) === role);
+  const size = lm === 'auto' ? (vram >= 16 ? '4b' : vram >= 8 ? '1.7b' : '0.6b') : lm;
+  const lms = by('lm'); const lmSized = lms.filter((f) => f.path.toLowerCase().includes(size));
+  const pick = {
+    lm: pickQuant(lmSized.length ? lmSized : lms, ['Q8_0', 'Q6_K', 'Q5_K', 'Q4_K_M', 'BF16', 'F16']),
+    text: pickQuant(by('text'), ['Q8_0', 'BF16', 'F16', 'F32']),
+    dit: (() => { const d = by('dit'); const t = d.filter((f) => f.path.toLowerCase().includes(dit)); return pickQuant(t.length ? t : d, vram && vram < 8 ? ['Q4_K_M', 'Q5_K', 'Q8_0'] : ['Q8_0', 'Q6_K', 'BF16', 'Q4_K_M']); })(),
+    vae: pickQuant(by('vae'), ['BF16', 'F16', 'F32', 'Q8_0']),
+  };
+  const missing = Object.entries(pick).filter(([, v]) => !v).map(([k]) => k);
+  if (missing.length) throw new Error(`Could not find the ${missing.join(', ')} model in ${repo}. Files: ${files.map((f) => f.path).join(', ')}`);
+  const dir = musicModelsDir();
+  log('Downloading: ' + Object.values(pick).map((f) => f.path).join(', '));
+  await Promise.all(Object.values(pick).map((f) => hfGet(repo, f.path, 'music', dir)));
+  const music = { ...(S().music || {}), models: dir, lm: size, dit };
+  D.save({ music });
+  return music;
+}
+
+let musicBusy = false;
+async function generateMusic(o = {}) {
+  const dir = S().aceDir;
+  const lmExe = dir && path.join(dir, 'ace-lm.exe'), synthExe = dir && path.join(dir, 'ace-synth.exe');
+  if (!exists(lmExe) || !exists(synthExe)) throw new Error('The music engine is not installed. Open 🎨 Create → Music → Setup and click Install.');
+  const mu = S().music || {};
+  const models = mu.models || musicModelsDir();
+  if (!exists(models) || !(await fsp.readdir(models)).some((f) => /\.gguf$/i.test(f))) throw new Error('No music model set up. Open 🎨 Create → Music → Setup and download ACE-Step 1.5.');
+  if (musicBusy) throw new Error('Music is already being generated. Wait for it to finish.');
+  const caption = String(o.prompt || o.caption || '').trim(); if (!caption) throw new Error('Empty music description');
+  const fmt = /wav/i.test(o.format || '') || /\.wav$/i.test(o.path || '') ? 'wav16' : 'mp3';
+  const ext = fmt === 'mp3' ? '.mp3' : '.wav';
+  let out = o.path ? path.resolve(o.cwd || mediaDir(), o.path) : path.join(mediaDir(), 'music', `${stamp()}_${safeName(caption)}${ext}`);
+  if (!/\.(mp3|wav)$/i.test(out)) out += ext;
+  await fsp.mkdir(path.dirname(out), { recursive: true });
+  const work = path.join(D.dataDir, 'music-work', stamp() + '-' + Math.random().toString(36).slice(2, 6));
+  await fsp.mkdir(work, { recursive: true });
+  const req = { caption, lyrics: o.instrumental ? '[Instrumental]' : String(o.lyrics || ''), output_format: fmt, seed: o.seed != null && o.seed !== '' ? Number(o.seed) : -1 };
+  if (Number(o.duration) > 0) req.duration = Math.min(600, Number(o.duration));
+  if (Number(o.bpm) > 0) req.bpm = Number(o.bpm);
+  if (o.key) req.keyscale = String(o.key);
+  if (o.language) req.vocal_language = String(o.language);
+  if (Number(o.steps) > 0) req.inference_steps = Number(o.steps);
+  const reqFile = path.join(work, 'request.json');
+  await fsp.writeFile(reqFile, JSON.stringify(req, null, 2));
+  musicBusy = true; const t0 = Date.now();
+  const prog = (text, extra = {}) => D.send('media-progress', { kind: 'music', state: 'info', text, ...extra });
+  const onLine = (l) => {
+    const m = l.match(/(\d+)\s*\/\s*(\d+)/);
+    if (m && /step|it\/s|s\/it|\[/.test(l) && +m[2] > 1 && +m[2] < 5000) prog(l.slice(0, 120), { state: 'step', step: +m[1], total: +m[2] });
+    else if (/load|token|lyrics|decod|vae|dit|synth|encod/i.test(l)) prog(l.slice(0, 120));
+  };
+  D.send('media-progress', { kind: 'music', state: 'start', text: 'Writing lyrics and composing…' });
+  try {
+    await run(lmExe, ['--models', models, '--request', reqFile], { onLine, timeoutMs: 60 * 60 * 1000 });
+    const req0 = path.join(work, 'request0.json');
+    if (!exists(req0)) throw new Error('ace-lm did not write request0.json');
+    prog('Rendering audio…');
+    await run(synthExe, ['--models', models, '--request', req0], { onLine, timeoutMs: 60 * 60 * 1000 });
+    const audio = (await fsp.readdir(work)).filter((f) => /\.(mp3|wav)$/i.test(f)).sort()[0];
+    if (!audio) throw new Error('The music engine finished but no audio was written.');
+    await fsp.copyFile(path.join(work, audio), out);
+    let meta = {}; try { meta = JSON.parse(await fsp.readFile(req0, 'utf8')); } catch {}
+    D.send('media-progress', { kind: 'music', state: 'done', text: `Done in ${((Date.now() - t0) / 1000).toFixed(0)}s`, path: out });
+    return { path: out, seconds: (Date.now() - t0) / 1000, lyrics: meta.lyrics || req.lyrics, bpm: meta.bpm, duration: meta.duration, keyscale: meta.keyscale };
+  } finally { musicBusy = false; fsp.rm(work, { recursive: true, force: true }).catch(() => {}); }
+}
+
+// ---------------------------------------------------------------- video (ffmpeg) for cartoons / trailers / cutscenes
+async function installFfmpeg() {
+  const r = await installFromRelease('BtbN/FFmpeg-Builds', [/^ffmpeg-master-latest-win64-gpl\.zip$/i], 'ffmpeg', ['ffmpeg.exe'], 'engine:');
+  D.save({ ffmpegPath: r.exe });
+  return r;
+}
+const ffmpegExe = () => (exists(S().ffmpegPath) ? S().ffmpegPath : null);
+async function makeVideo(o = {}) {
+  const exe = ffmpegExe();
+  if (!exe) throw new Error('ffmpeg is not installed. Open 🎨 Create → Music → Setup and click "Install ffmpeg" (needed to make videos).');
+  const scenes = (o.scenes || []).filter((s) => s && s.image);
+  if (!scenes.length) throw new Error('Give at least one scene with an image');
+  const W = Math.round((Number(o.width) || 1280) / 2) * 2, H = Math.round((Number(o.height) || 720) / 2) * 2, fps = Number(o.fps) || 30;
+  let out = path.resolve(o.cwd || mediaDir(), o.path || path.join(mediaDir(), 'video', `${stamp()}_${safeName(o.title || 'cartoon')}.mp4`));
+  if (!/\.(mp4|mkv|webm|mov)$/i.test(out)) out += '.mp4';
+  await fsp.mkdir(path.dirname(out), { recursive: true });
+  const work = path.join(D.dataDir, 'video-work', stamp()); await fsp.mkdir(work, { recursive: true });
+  const r = (p) => path.resolve(o.cwd || mediaDir(), p);
+  const vf = `scale=${W}:${H}:force_original_aspect_ratio=decrease,pad=${W}:${H}:(ow-iw)/2:(oh-ih)/2:color=black,setsar=1,format=yuv420p`;
+  const venc = ['-c:v', 'libx264', '-preset', 'veryfast', '-tune', 'stillimage', '-r', String(fps), '-pix_fmt', 'yuv420p'];
+  const aenc = ['-c:a', 'aac', '-b:a', '192k', '-ar', '48000', '-ac', '2'];
+  const t0 = Date.now();
+  try {
+    const list = [];
+    for (const [i, s] of scenes.entries()) {
+      const img = r(s.image); if (!exists(img)) throw new Error('Scene image not found: ' + img);
+      const clip = path.join(work, `scene${String(i).padStart(3, '0')}.mp4`);
+      const args = ['-y', '-loop', '1', '-framerate', String(fps), '-i', img];
+      const aud = s.audio && r(s.audio);
+      if (aud && !exists(aud)) throw new Error('Scene audio not found: ' + aud);
+      if (aud) {
+        args.push('-i', aud, '-vf', vf, '-af', `apad=pad_dur=${Number(s.pause ?? 0.6)}`, ...venc, ...aenc, '-shortest');
+        if (Number(s.duration) > 0) args.push('-t', String(s.duration));
+      } else {
+        args.push('-f', 'lavfi', '-i', 'anullsrc=r=48000:cl=stereo', '-vf', vf, ...venc, ...aenc, '-t', String(Number(s.duration) || 4));
+      }
+      args.push(clip);
+      D.send('media-progress', { kind: 'video', state: 'step', step: i + 1, total: scenes.length + 1, text: `Scene ${i + 1}/${scenes.length}` });
+      await run(exe, args, { timeoutMs: 20 * 60 * 1000 });
+      list.push(`file '${clip.replace(/\\/g, '/').replace(/'/g, "'\\''")}'`);
+    }
+    const listFile = path.join(work, 'list.txt'); await fsp.writeFile(listFile, list.join('\n'));
+    const music = o.music && r(o.music);
+    if (music && !exists(music)) throw new Error('Music file not found: ' + music);
+    const joined = music ? path.join(work, 'joined.mp4') : out;
+    D.send('media-progress', { kind: 'video', state: 'step', step: scenes.length + 1, total: scenes.length + 1, text: 'Joining scenes…' });
+    await run(exe, ['-y', '-f', 'concat', '-safe', '0', '-i', listFile, '-c', 'copy', joined], { timeoutMs: 20 * 60 * 1000 });
+    if (music) {
+      const vol = Math.max(0, Math.min(2, Number(o.music_volume ?? 0.3)));
+      await run(exe, ['-y', '-i', joined, '-stream_loop', '-1', '-i', music, '-filter_complex', `[1:a]volume=${vol}[m];[0:a][m]amix=inputs=2:duration=first:dropout_transition=0:normalize=0[a]`,
+        '-map', '0:v', '-map', '[a]', '-c:v', 'copy', ...aenc, '-shortest', out], { timeoutMs: 20 * 60 * 1000 });
+    }
+  } finally { fsp.rm(work, { recursive: true, force: true }).catch(() => {}); }
+  if (!exists(out)) throw new Error('ffmpeg finished but no video was written.');
+  D.send('media-progress', { kind: 'video', state: 'done', text: `Video ready in ${((Date.now() - t0) / 1000).toFixed(0)}s`, path: out });
+  return { path: out, seconds: (Date.now() - t0) / 1000 };
+}
+
+async function gallery() {
+  const dir = mediaDir(); const out = [];
+  try { for (const f of await fsp.readdir(dir)) if (/\.(png|jpe?g|webp)$/i.test(f)) { const p = path.join(dir, f); out.push({ path: p, mtime: (await fsp.stat(p)).mtimeMs }); } } catch {}
+  return out.sort((a, b) => b.mtime - a.mtime).slice(0, 60);
+}
+
+module.exports = { init, installMusicEngine, useMusicEngine, setupMusic, generateMusic, installFfmpeg, makeVideo, musicModelsDir, installImageEngine, installVoiceEngine, setupIdeogram, setupVoice, generateImage, speak, cancel, cleanSpeech, gallery, mediaDir, SPEAKERS, LANGS };
