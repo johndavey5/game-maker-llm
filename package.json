@@ -1,6 +1,6 @@
 {
   "name": "local-llm-studio",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "Run local AI models offline: chat, PC control, vibe coding and game making",
   "main": "main.js",
   "scripts": {

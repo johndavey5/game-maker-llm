@@ -2,11 +2,23 @@
 
 **Run AI models on your own PC, fully offline. Chat, code, make games, and create images, voices and music, with an AI that can use your computer.**
 
-### ⬇ [Download LocalLLMStudio-1.0.0-portable.exe](https://github.com/johndavey5/game-maker-llm/raw/main/release/LocalLLMStudio-1.0.0-portable.exe)
+### ⬇ [Download LocalLLMStudio-1.0.1-portable.exe](https://github.com/johndavey5/game-maker-llm/raw/main/release/LocalLLMStudio-1.0.1-portable.exe)
 
 110 MB · Windows 10/11 64-bit · no install needed (it's a portable app: just double-click it).
 The file isn't code-signed, so Windows SmartScreen may warn the first time: click **More info → Run anyway**.
 All versions: [Releases](https://github.com/johndavey5/game-maker-llm/releases).
+
+### 🆕 What's new in 1.0.1
+- **Fixed: "No cuda13 build found" on first launch.** The engine installer now searches the recent llama.cpp releases for one that has your build (new releases upload their files over time). If CUDA 13 isn't available it installs CUDA 12, then Vulkan, and tells you.
+- Fixed: the CUDA install could download only the CUDA DLL pack and then fail with "llama-server not found".
+- Fixed: the AMD (HIP/ROCm) engine button, after llama.cpp renamed that build.
+- Clear message when GitHub temporarily limits downloads; the image and voice engine installs use the same release search.
+- Chat now shows markdown tables properly.
+
+<details><summary>1.0.0</summary>
+
+First release: local chat (llama.cpp, CUDA/Vulkan/ROCm/CPU), Discover and My Models, PC tools and Control PC, offline vibe coding, Game Studio, skills, offline images (Ideogram 4.6 Dev), voices (Qwen3-TTS) and music (ACE-Step 1.5), AI-made cartoons, and export to Unreal / Unity / Godot / Blender.
+</details>
 
 ![Chat with a local model](docs/images/chat.png)
 
@@ -37,7 +49,7 @@ All versions: [Releases](https://github.com/johndavey5/game-maker-llm/releases).
 
 ## Quick start
 
-1. **Download and run** `LocalLLMStudio-1.0.0-portable.exe`.
+1. **Download and run** `LocalLLMStudio-1.0.1-portable.exe`.
 2. **Install the AI engine.** On first launch a welcome window detects your graphics card and recommends an engine (NVIDIA → CUDA, AMD/Intel → Vulkan, no GPU → CPU). Click **Install**. This is a one-time download (about 30–600 MB) from the official llama.cpp releases on GitHub.
 3. **Get a model.** Open **Discover**, pick a model from the ⭐ Catalog (for example *Qwen3-8B* for an 8–16 GB GPU, *Qwen3-4B* for smaller PCs) and click a download. Or drag `.gguf` files you already have onto **My Models**.
 4. **Load and chat.** Pick the model in the top bar, press **Load**, and type.
