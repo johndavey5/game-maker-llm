@@ -1,6 +1,6 @@
 {
   "name": "local-llm-studio",
-  "version": "1.0.3",
+  "version": "1.0.4",
   "description": "Run local AI models offline: chat, PC control, vibe coding and game making",
   "main": "main.js",
   "scripts": {
@@ -26,6 +26,8 @@
       "skills.js",
       "media.js",
       "sfx.js",
+      "mcp.js",
+      "office.js",
       "src/**/*",
       "package.json"
     ],
@@ -60,5 +62,11 @@
     "portable": {
       "artifactName": "${productName}-${version}-portable.${ext}"
     }
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.32.3",
+    "docx": "^9.18.0",
+    "exceljs": "^4.4.0",
+    "pptxgenjs": "^4.0.1"
   }
 }

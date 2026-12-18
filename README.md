@@ -2,16 +2,25 @@
 
 **Run AI models on your own PC, fully offline. Chat, code, make games, and create images, voices and music, with an AI that can use your computer.**
 
-### ⬇ [Download LocalLLMStudio-1.0.3-portable.exe](https://github.com/johndavey5/game-maker-llm/raw/main/release/LocalLLMStudio-1.0.3-portable.exe)
+### ⬇ [Download LocalLLMStudio-1.0.4-portable.exe](https://github.com/johndavey5/game-maker-llm/raw/main/release/LocalLLMStudio-1.0.4-portable.exe)
 
 110 MB · Windows 10/11 64-bit · no install needed (it's a portable app: just double-click it).
 The file isn't code-signed, so Windows SmartScreen may warn the first time: click **More info → Run anyway**.
 All versions: [Releases](https://github.com/johndavey5/game-maker-llm/releases).
 
-### 🆕 What's new in 1.0.3
+### 🆕 What's new in 1.0.4: an offline "do anything on my PC" agent
+Inspired by computer-use agents like OpenAI's GPT-6 Astra, rebuilt to run on **your own local models**, offline:
+- **🚀 Agent mode**: switch it on under the chat box and give it a whole task. It writes a **plan checklist** that ticks off as it works, uses every tool (apps, screen, files, commands, web, media, Office, connectors), checks its own results, hands separate parts to **helper agents**, and keeps going (up to 200 steps) until the task is done. Risky actions still ask first.
+- **🔎 Finds your editing software**: the AI searches your PC for 50+ editors (Blender, Maya, Houdini, Photoshop, GIMP, Krita, Inkscape, Aseprite, DaVinci Resolve, Premiere, After Effects, Audacity, FL Studio, REAPER, MuseScore, VS Code, Office, LibreOffice, Unity, Unreal, Godot…) and drives the best one through its command line / scripting, or by operating its window. If nothing suitable is installed, it makes the result itself or offers to install a free tool.
+- **🔌 App connectors (MCP)**: a new **Apps** page. Install ready-made connectors in one click (Files, Desktop Commander, Windows apps, Blender, Godot, Browser, Git, SQLite, Memory, Step-by-step thinking), add any MCP server, or paste the standard `mcpServers` JSON. Connectors run on your PC and keep working offline.
+- **📄 Office files**: the AI creates Excel spreadsheets (with formulas), Word documents and PowerPoint slides, and reads Excel/CSV files.
+
+<details><summary>1.0.3</summary>
+
 - **🤗 Sign in to Hugging Face**: models that need permission (Llama, Gemma, some image and voice models) now download like any other. Click **🤗 Sign in** in Discover (or Settings); the real huggingface.co login page opens in its own window, so your password goes only to Hugging Face. Gated models show a 🔒 banner with **Open page to accept terms** and **Check again**, and you stay signed in after restarting. Pasting a token in Settings still works.
 - **Fixed: ACE-Step "Install NVIDIA CUDA" said no Windows build was found.** The music engine is now found on the author's download page, and the NVIDIA CUDA 13 files it needs are added automatically (copied from your CUDA chat engine, or downloaded from llama.cpp). Vulkan and CPU installs skip the 164 MB CUDA file.
 - **Fixed: you couldn't scroll while the AI was writing** in Chat and in the Code page. The view now follows new text only while you're at the bottom; scroll up to read and it stays put, with a **↓ Jump to latest** button. Long chats also stay smooth.
+</details>
 
 <details><summary>1.0.2</summary>
 
@@ -48,6 +57,8 @@ First release: local chat (llama.cpp, CUDA/Vulkan/ROCm/CPU), Discover and My Mod
   - [My Models](#-my-models)
   - [GPU offload and CUDA](#-gpu-offload-and-cuda)
   - [PC tools and Control PC](#-pc-tools-and-control-pc)
+  - [Agent mode](#-agent-mode)
+  - [Apps: connectors (MCP)](#-apps-connectors-mcp)
   - [Code: offline vibe coding](#-code-offline-vibe-coding)
   - [Game Studio](#-game-studio)
   - [Create: images, voices and music](#-create-images-voices-and-music)
@@ -64,7 +75,7 @@ First release: local chat (llama.cpp, CUDA/Vulkan/ROCm/CPU), Discover and My Mod
 
 ## Quick start
 
-1. **Download and run** `LocalLLMStudio-1.0.3-portable.exe`.
+1. **Download and run** `LocalLLMStudio-1.0.4-portable.exe`.
 2. **Install the AI engine.** On first launch a welcome window detects your graphics card and recommends an engine (NVIDIA → CUDA, AMD/Intel → Vulkan, no GPU → CPU). Click **Install**. This is a one-time download (about 30–600 MB) from the official llama.cpp releases on GitHub.
 3. **Get a model.** Open **Discover**, pick a model from the ⭐ Catalog (for example *Qwen3-8B* for an 8–16 GB GPU, *Qwen3-4B* for smaller PCs) and click a download. Or drag `.gguf` files you already have onto **My Models**.
 4. **Load and chat.** Pick the model in the top bar, press **Load**, and type.
@@ -117,9 +128,11 @@ After step 2 and 3, everything works **without internet**.
 
 | Switch | What the AI can do |
 |---|---|
-| 🖥 **PC tools** | search files on any drive, list/open apps, open files and folders, read/write files, run PowerShell, system info, find game engines |
+| 🖥 **PC tools** | search files on any drive, find editing software, list/open apps, open files and folders, read/write files, run PowerShell, create Excel/Word/PowerPoint files, system info, find game engines |
 | 🖱 **Control PC** | see the screen, click, type, press keys, drag, scroll, read app buttons (UI Automation), switch windows: it operates apps like a person |
 | 🌐 **Web** | search the internet and read pages, no API key |
+| 🔌 **Apps** | use your connected apps directly (see [Apps](#-apps-connectors-mcp)) |
+| 🚀 **Agent** | everything at once, with a plan and helper agents, until the task is done (see [Agent mode](#-agent-mode)) |
 | 🎨 **Media** | make images, voices, music and videos, and send them to game engines |
 | 🔊 **Read aloud** | every reply is spoken with the Qwen voice (or click 🔊 on any reply) |
 
@@ -156,6 +169,35 @@ With these on, you can ask things like:
 - *"In Godot, add a new 2D scene called Level2."*
 
 How Control PC works: the AI takes a screenshot (vision models see it; others use the UI Automation list of buttons and fields), decides where to click or what to type, and repeats until done. The app minimizes itself while the AI works so it can see your desktop, and comes back when finished.
+
+### 🚀 Agent mode
+Switch on **🚀 Agent** under the chat box and describe the whole job, e.g. *"Make a 30-second animated intro for my game in Blender with music"* or *"Turn the sales.csv in Downloads into an Excel report with a chart and a 5-slide PowerPoint summary"*.
+1. The AI writes a **📋 Plan** checklist, shown in the chat, and ticks steps off (⏳ working, ✅ done, ❌ failed).
+2. It calls **`find_software`** to see which editors you have, then uses the best one: its command line or scripting (Blender Python, GIMP Script-Fu, Inkscape, ImageMagick, ffmpeg, LibreOffice, REAPER, MuseScore…), an app connector, or by operating its window like a person. If nothing suitable is installed it writes the files itself (SVG, HTML/JS, Python, MusicXML, Office files…) or uses the built-in image, voice, music and sound generators.
+3. Independent parts go to **🤖 helper agents** (`run_subagent`), which report back.
+4. It checks results (reads files back, screenshots) and fixes problems, for up to 200 steps.
+
+Tip: Agent mode needs a capable model with the 🛠 Tools badge (e.g. Qwen3 14B/32B, GPT-OSS 20B, Gemma 3 27B). A vision model lets it check its work from screenshots.
+
+### 🔌 Apps: connectors (MCP)
+The **Apps** page (🔌 in the left bar) connects the AI to apps through the open **Model Context Protocol**, so it uses them directly instead of clicking around.
+| Connector | What the AI can do | Needs (once) |
+|---|---|---|
+| 📁 Files | read, write, search and move files in your projects and home folder | Node.js |
+| 🖥 Desktop Commander | terminal, long-running processes, file search and edits | Node.js |
+| 🪟 Windows apps | use any Windows app: read its controls, click, type, switch windows | uv |
+| 🧊 Blender | build and edit 3D scenes (also install the blender-mcp add-on in Blender) | uv |
+| 🎮 Godot | run projects, read debug output, create scenes and nodes | Node.js |
+| 🌐 Browser | drive Microsoft Edge: open pages, click, fill forms | Node.js |
+| 🌿 Git | status, diffs, commits, branches | uv |
+| 🗄 SQLite | tables and SQL for your apps and games | uv |
+| 🧠 Memory | a knowledge graph the AI keeps between chats | Node.js |
+| 🪜 Step-by-step thinking | helps smaller models plan | Node.js |
+
+- **Install** downloads the connector once (internet needed); after that it runs offline. If Node.js or uv is missing, the page offers a one-click install (winget). Node connectors then run on the app's own Node.
+- **Add your own**: any MCP server, as a program plus arguments, or a local URL. Or paste the `"mcpServers"` JSON used by other AI apps (for Unity, Photoshop, Figma, databases and more).
+- Each connector shows its status and **What it can do** (its tools); switch it on or off, restart or remove it.
+- Turn on **🔌 Apps** in Chat (on by default) or in Code; Agent mode always uses them. Connector actions that change things ask first, like other risky actions.
 
 ### 💻 Code: offline vibe coding
 
@@ -258,7 +300,7 @@ For **PC control and the creative tools**, pick a model with the 🛠 **Tools** 
 
 ## Safety and approvals
 
-The AI has full access to your PC when you switch tools on, so the app asks before **risky actions**: running commands, deleting files, writing outside your projects, and engine scripts. You see exactly what will run and can **Allow** or **Deny**. Turn on **Auto-approve** in the Chat panel only if you trust the task. Nothing leaves your PC unless you use Web search, downloads, or an online API.
+The AI has full access to your PC when you switch tools on, so the app asks before **risky actions**: running commands, deleting files, writing outside your projects, engine scripts, and app-connector actions that change things. You see exactly what will run and can **Allow** or **Deny**. Turn on **Auto-approve** in the Chat panel only if you trust the task. Nothing leaves your PC unless you use Web search, downloads, or an online API.
 
 ## Troubleshooting
 

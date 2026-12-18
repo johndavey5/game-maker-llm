@@ -16,6 +16,7 @@
     <button data-view="game" title="Game Studio"><i data-icon="game"></i><span>Games</span></button>
     <button data-view="discover" title="Discover &amp; download models"><i data-icon="search"></i><span>Discover</span><b id="dl-badge" class="badge hidden"></b></button>
     <button data-view="models" title="My Models"><i data-icon="box"></i><span>Models</span></button>
+    <button data-view="apps" title="App connectors (MCP): let the AI use apps directly"><i data-icon="plug"></i><span>Apps</span></button>
     <div class="spacer"></div>
     <button data-view="settings" title="Settings"><i data-icon="gear"></i><span>Settings</span></button>
   </nav>
@@ -54,6 +55,8 @@
             <label class="chip"><input type="checkbox" id="tg-pc"> 🖥 PC tools</label>
             <label class="chip" title="Let the AI see the screen and use the mouse &amp; keyboard to operate any app"><input type="checkbox" id="tg-ctl"> 🖱 Control PC</label>
             <label class="chip"><input type="checkbox" id="tg-web" checked> 🌐 Web</label>
+            <label class="chip" title="Let the AI use your connected apps directly (🔌 Apps page)"><input type="checkbox" id="tg-apps" checked> 🔌 Apps</label>
+            <label class="chip agent-chip" title="Agent mode: works on long tasks by itself with a plan, every tool, all your apps and helper agents"><input type="checkbox" id="tg-agent"> 🚀 Agent</label>
             <label class="chip" title="Let the AI create images (Ideogram) and speech (Qwen voice)"><input type="checkbox" id="tg-media" checked> 🎨 Media</label>
             <label class="chip" title="Read every reply aloud with the Qwen voice"><input type="checkbox" id="tg-speak"> 🔊 Read aloud</label>
             <div class="spacer"></div>
@@ -116,7 +119,7 @@
         <div class="composer">
           <div id="code-skills" class="attachments"></div>
           <textarea id="code-input" rows="4" placeholder="Describe what to build or change… (type / to use a skill)"></textarea>
-          <div class="composer-bar"><button class="ghost skills-btn small" title="Skills — type / to use one">🧩</button><label class="chip" title="Let the AI also operate other apps with mouse &amp; keyboard"><input type="checkbox" id="code-ctl" checked> 🖱 Control PC</label><label class="chip"><input type="checkbox" id="code-web" checked> 🌐 Web</label><div class="spacer"></div>
+          <div class="composer-bar"><button class="ghost skills-btn small" title="Skills — type / to use one">🧩</button><label class="chip" title="Let the AI also operate other apps with mouse &amp; keyboard"><input type="checkbox" id="code-ctl" checked> 🖱 Control PC</label><label class="chip"><input type="checkbox" id="code-web" checked> 🌐 Web</label><label class="chip" title="Let the AI use your connected apps (Blender, Godot, browser…)"><input type="checkbox" id="code-apps" checked> 🔌 Apps</label><div class="spacer"></div>
             <button id="code-send" class="primary">Send ➤</button><button id="code-stop" class="danger hidden">■ Stop</button></div>
         </div>
       </aside>
@@ -193,6 +196,7 @@
     </section>
 
     <!-- SETTINGS -->
+    <section id="view-apps" class="view scroll"><div class="page" id="apps-page"></div></section>
     <section id="view-settings" class="view scroll">
       <div class="page" id="settings-page"></div>
     </section>

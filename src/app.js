@@ -21,6 +21,7 @@ const ICONS = {
   game: '<path d="M6 9h12a3 3 0 013 3v2a3 3 0 01-5 2l-1-1H9l-1 1a3 3 0 01-5-2v-2a3 3 0 013-3zM8 11v3M6.5 12.5h3M15 12h.01M17 14h.01"/>',
   search: '<circle cx="11" cy="11" r="6"/><path d="M20 20l-4.5-4.5"/>',
   box: '<path d="M4 7l8-4 8 4v10l-8 4-8-4zM4 7l8 4 8-4M12 11v10"/>',
+  plug: '<path d="M9 2v6M15 2v6M6 8h12v4a6 6 0 0 1-12 0zM12 18v4"/>',
   brush: '<path d="M14 4l6 6-8 8H6v-6zM4 20h5"/><circle cx="17" cy="7" r="0.5"/>',
   gear: '<circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M4.9 4.9l2.1 2.1M17 17l2.1 2.1M4.9 19.1L7 17M17 7l2.1-2.1"/>',
 };
@@ -78,6 +79,7 @@ function show(view) {
   if (view === 'code' && S.code.dir) refreshTree();
   if (view === 'discover') renderDz();
   if (view === 'create') renderCreate();
+  if (view === 'apps') renderApps();
 }
 $$('#rail button[data-view]').forEach((b) => (b.onclick = () => show(b.dataset.view)));
 $('#btn-panel').onclick = () => document.body.classList.toggle('nopanel');
@@ -162,6 +164,8 @@ function renderMsg(m, conv, idx) {
     h += `<div class="body ${m.streaming ? 'cursor' : ''}">${md(body)}</div>`;
     for (const tc of m.tool_calls || []) {
       const res = conv.messages.slice(idx + 1).find((x) => x.role === 'tool' && x.tool_call_id === tc.id);
+      if (tc.function.name === 'update_plan') { let st = []; try { st = JSON.parse(tc.function.arguments).steps || []; } catch {} h += planHtml(st); continue; }
+      if (tc.function.name === 'run_subagent' && !res && conv.subNow) { h += `<div class="subagent">🤖 Helper agent #${conv.subNow.n} working: ${esc(conv.subNow.task)} <span class="muted">· ${conv.subNow.steps} actions</span></div>`; continue; }
       let args = tc.function.arguments; try { args = JSON.stringify(JSON.parse(args), null, 2); } catch {}
       h += `<details class="tool"${res && res.image ? ' open' : ''}><summary>🛠 ${esc(tc.function.name)} ${res ? '✓' : '<span class="muted">running…</span>'}</summary><pre>${esc(args)}</pre>${res ? `<pre>${esc(res.content)}</pre>` : ''}${res && res.image ? `<img class="gen" src="${res.image}">` : ''}</details>`;
     }
@@ -194,6 +198,12 @@ function setupFollow(container) {
 function scrollToEnd(container) {
   if (container.scrollHeight - container.scrollTop - container.clientHeight < 2) return;
   container._autoScrolling = true; container.scrollTop = container.scrollHeight;
+}
+const PLAN_ICON = { pending: '⬜', in_progress: '⏳', done: '✅', failed: '❌' };
+function planHtml(steps) {
+  if (!steps.length) return '';
+  const d = steps.filter((x) => x.status === 'done').length;
+  return `<div class="plan"><div class="plan-h">📋 Plan <span class="muted">${d}/${steps.length} done</span></div>${steps.map((x) => `<div class="plan-s ${esc(x.status || 'pending')}">${PLAN_ICON[x.status] || '⬜'} ${esc(x.step || x.text || '')}</div>`).join('')}</div>`;
 }
 function renderConv(container, conv, emptyHtml) {
   setupFollow(container);
@@ -262,8 +272,9 @@ async function runAgent(conv, o) {
   let rafPending = false;
   const renderSoon = () => { if (!rafPending) { rafPending = true; requestAnimationFrame(() => { rafPending = false; render(); }); } };
   try {
-    for (let step = 0; step < 40; step++) {
-      const tools = o.tools && o.tools.length ? await api.invoke('tools:schemas', o.tools) : null;
+    for (let step = 0; step < (o.maxSteps || 40); step++) {
+      let tools = o.tools && o.tools.length ? await api.invoke('tools:schemas', o.tools) : null;
+      if (tools && !tools.length) tools = null;
       const msg = { role: 'assistant', content: '', reasoning: '', tool_calls: [], streaming: true, model: activeLabel() };
       conv.messages.push(msg); render();
       const id = uid(); conv.reqId = id;
@@ -306,6 +317,8 @@ async function runAgent(conv, o) {
         if (!S.settings.autoApprove && !S.allowAlways.has(name) && (await api.invoke('tools:needsApproval', name, args, ctx))) {
           if (!(await approve(name, args))) result = 'The user denied this action.';
         }
+        if (result === undefined && name === 'update_plan') { conv.plan = (args.steps || []).map((x) => ({ step: String(x.step || x.text || x), status: x.status || 'pending' })); result = 'Plan updated. Now carry on with the next step.'; }
+        if (result === undefined && name === 'run_subagent') result = await runSubagent(conv, args, o);
         if (result === undefined) result = await api.invoke('tools:run', name, args, ctx);
         let shown;
         if (result && typeof result === 'object' && result.show) { shown = result.image; if (result.see && canSee()) images.push(result.image); result = result.text; }
@@ -327,6 +340,23 @@ async function runAgent(conv, o) {
     if (usedControl) api.invoke('win:restore');
     conv.busy = false; o.onBusy && o.onBusy(false); render(); o.done && o.done();
   }
+}
+// a helper agent: its own short conversation with the same tools; returns its final report
+async function runSubagent(parent, args, o) {
+  const sub = { id: uid(), messages: [{ role: 'user', content: String(args.task || '') + (args.context ? '\n\nContext:\n' + args.context : '') }] };
+  const n = (parent.subs = (parent.subs || 0) + 1);
+  parent.subNow = { n, task: String(args.task || '').slice(0, 120), steps: 0 }; o.render();
+  const watch = setInterval(() => { if (parent.stopped) stopConv(sub); }, 300);
+  try {
+    await runAgent(sub, {
+      tools: (o.tools || []).filter((t) => !['run_subagent', 'update_plan'].includes(t)), cwd: o.cwd, maxSteps: 60,
+      system: async () => (await o.system()) + '\n\nYou are a helper agent working for the main agent. Do exactly the task you are given, using your tools, without asking questions. Finish with a short report: what you did, the result, and any file paths.',
+      render: () => { if (parent.subNow) parent.subNow.steps = sub.messages.filter((m) => m.role === 'tool').length; o.render(); },
+    });
+  } finally { clearInterval(watch); parent.subNow = null; o.render(); }
+  const last = [...sub.messages].reverse().find((m) => m.role === 'assistant' && splitThink(m.content || '')[1].trim());
+  const did = sub.messages.filter((m) => m.role === 'tool').map((m) => m.name);
+  return `Helper agent #${n} report${did.length ? ` (used: ${[...new Set(did)].join(', ')})` : ''}:\n` + (last ? splitThink(last.content)[1].trim() : '(no report)');
 }
 function canSee() {
   const a = S.settings.active || {};
@@ -397,7 +427,7 @@ const curChat = () => S.chats.find((c) => c.id === S.chatId);
 let saveT = null;
 const saveChats = () => { clearTimeout(saveT); saveT = setTimeout(() => api.invoke('chats:save', S.chats.map((c) => ({ ...c, busy: false, reqId: null }))), 500); };
 function newChat() {
-  const c = { id: uid(), title: 'New chat', messages: [], created: Date.now(), pc: $('#tg-pc').checked, ctl: $('#tg-ctl').checked, web: $('#tg-web').checked };
+  const c = { id: uid(), title: 'New chat', messages: [], created: Date.now(), pc: $('#tg-pc').checked, ctl: $('#tg-ctl').checked, web: $('#tg-web').checked, agent: $('#tg-agent').checked, apps: $('#tg-apps').checked };
   S.chats.unshift(c); S.chatId = c.id; renderChatList(); renderChat(); $('#chat-input').focus();
 }
 function renderChatList() {
@@ -422,15 +452,15 @@ function renderChat() {
   const empty = `<div class="empty"><h2>What can I help with?</h2><p class="muted">Runs 100% on your PC. Turn on <b>PC tools</b> to let the AI find files, open apps and run commands.</p>
     <div class="suggest">${SUGGEST.map(([i, t, pc]) => `<button data-sug="${esc(t)}" data-pc="${pc ? 1 : ''}">${i} ${esc(t)}</button>`).join('')}</div></div>`;
   renderConv($('#chat-msgs'), c, empty);
-  if (c) { $('#tg-pc').checked = !!c.pc; $('#tg-ctl').checked = !!c.ctl; $('#tg-web').checked = c.web !== false; }
+  if (c) { $('#tg-pc').checked = !!c.pc; $('#tg-ctl').checked = !!c.ctl; $('#tg-web').checked = c.web !== false; $('#tg-agent').checked = !!c.agent; $('#tg-apps').checked = c.apps !== false; }
   renderSkillChips($('#chat-skills'), c, () => { renderChat(); saveChats(); });
   const busy = !!(c && c.busy);
   $('#chat-send').classList.toggle('hidden', busy); $('#chat-stop').classList.toggle('hidden', !busy);
 }
 $('#chat-msgs').onclick = (e) => { const b = e.target.closest('[data-sug]'); if (b) { if (b.dataset.pc) $('#tg-pc').checked = true; $('#chat-input').value = b.dataset.sug; sendChat(); } };
-$('#tg-pc').onchange = $('#tg-web').onchange = $('#tg-ctl').onchange = () => { const c = curChat(); if (c) { c.pc = $('#tg-pc').checked; c.ctl = $('#tg-ctl').checked; c.web = $('#tg-web').checked; saveChats(); } };
+$('#tg-pc').onchange = $('#tg-web').onchange = $('#tg-ctl').onchange = $('#tg-agent').onchange = $('#tg-apps').onchange = () => { const c = curChat(); if (c) { c.pc = $('#tg-pc').checked; c.ctl = $('#tg-ctl').checked; c.web = $('#tg-web').checked; c.agent = $('#tg-agent').checked; c.apps = $('#tg-apps').checked; saveChats(); } };
 
-const PC_TOOLS = ['search_files', 'list_apps', 'open_app', 'open_path', 'list_dir', 'read_file', 'write_file', 'edit_file', 'make_dir', 'delete_path', 'run_command', 'system_info', 'find_game_engines', 'create_game_project', 'open_in_game_engine', 'preview_html'];
+const PC_TOOLS = ['find_software', 'search_files', 'list_apps', 'open_app', 'open_path', 'list_dir', 'read_file', 'write_file', 'edit_file', 'make_dir', 'delete_path', 'run_command', 'system_info', 'find_game_engines', 'create_game_project', 'open_in_game_engine', 'preview_html'];
 const WEB_TOOLS = ['web_search', 'fetch_url'];
 const CONTROL_TOOLS = ['screenshot', 'list_windows', 'focus_window', 'ui_elements', 'click_element', 'set_text', 'mouse_click', 'mouse_move', 'mouse_drag', 'scroll', 'type_text', 'press_keys', 'wait'];
 const MEDIA_TOOLS = ['generate_image', 'generate_speech', 'generate_music', 'generate_sfx', 'game_snapshot', 'make_video', 'send_assets_to_engine', 'run_engine_script'];
@@ -444,7 +474,23 @@ When the user asks for a cartoon, animation, game, trailer or story — especial
 5. Cartoon/video: call make_video with the scenes (image + its voice line) and the music. Game: write the code/scenes and call send_assets_to_engine to put the assets into the engine project (Unreal Content/AI_Assets, Unity Assets/AI_Assets, Godot res://ai_assets), then use run_engine_script (Unreal/Blender Python, Godot GDScript) or the editor UI (screen control) to place them in levels/scenes.
 6. When the user asks to see the game (or after big changes), call game_snapshot to show a picture of it.
 7. Finish with a list of the files you made and where they are.`;
-const CODE_TOOLS = ['list_dir', 'read_file', 'write_file', 'edit_file', 'make_dir', 'delete_path', 'search_in_files', 'run_command', 'preview_html', 'open_path', 'open_app', 'list_apps', 'search_files', 'find_game_engines', 'open_in_game_engine', 'system_info'];
+const OFFICE_TOOLS = ['create_spreadsheet', 'read_spreadsheet', 'create_document', 'create_presentation'];
+const AGENT_TOOLS = ['update_plan', 'run_subagent'];
+const AGENT_NOTE = `You are in AGENT MODE: you work on your own until the user's task is completely done, like a capable assistant using this computer.
+1. First call update_plan with all the steps. Update it as each step starts (in_progress) and finishes (done / failed).
+2. To make something (art, 3D, video, music, documents, games, apps), call find_software to see which editors are installed and use the best one through its command line or scripting (see "how to use"), a connector, or by operating its window. If no suitable app is installed, create the result yourself: write the files directly (SVG, HTML/JS, Python, MusicXML/MIDI, .docx/.xlsx/.pptx, OBJ…) or use generate_image / generate_music / generate_sfx / make_video.
+3. Do the steps with your tools. Prefer the most direct way: app connectors (tools named mcp_…) and file / command / office tools first; operate apps with the screen tools (ui_elements, click_element, type_text…) when there is no other way.
+4. After important actions check the result (read the file back, ui_elements, screenshot) and fix problems yourself.
+5. Give independent sub-tasks (research, writing one file, checking something) to helper agents with run_subagent.
+6. Only ask the user if you are truly blocked or before something irreversible. End with a short summary of what you did and where the results are.
+
+`;
+const appsOn = () => (S.mcp || []).some((x) => x.status === 'connected');
+function appsNote() {
+  const on = (S.mcp || []).filter((x) => x.status === 'connected');
+  return on.length ? `\n\nConnected apps (use their mcp_… tools directly; they are faster and more reliable than clicking): ${on.map((x) => `${x.name} (${x.tools.length} tools)`).join(', ')}.` : '';
+}
+const CODE_TOOLS = ['find_software', 'list_dir', 'read_file', 'write_file', 'edit_file', 'make_dir', 'delete_path', 'search_in_files', 'run_command', 'preview_html', 'open_path', 'open_app', 'list_apps', 'search_files', 'find_game_engines', 'open_in_game_engine', 'system_info'];
 const CONTROL_NOTE = `\n\nYou can operate any app on this PC like a human: open_app / focus_window to bring an app up, ui_elements to read its buttons and fields (with positions), click_element / set_text to use them, and type_text, press_keys, mouse_click, scroll, mouse_drag for everything else. screenshot shows you the screen (if you can see images). Work in small steps: act, then check the result (ui_elements or screenshot), then continue until the task is complete.`;
 
 function envNote() {
@@ -467,12 +513,14 @@ async function sendChat() {
   if (c.title === 'New chat') c.title = text.slice(0, 48) || S.chatAttach[0].name;
   S.chatAttach = []; renderAttach(); input.value = '';
   renderChatList(); renderChat();
-  const tools = [...(c.pc || c.ctl ? [...PC_TOOLS, 'game_snapshot'] : []), ...(c.ctl ? CONTROL_TOOLS : []), ...(c.web ? WEB_TOOLS : [])];
-  if ($('#tg-media').checked) tools.push(...MEDIA_TOOLS.filter((t) => !tools.includes(t)));
+  const agent = $('#tg-agent').checked;
+  const tools = agent ? [...new Set([...PC_TOOLS, ...CODE_TOOLS, ...CONTROL_TOOLS, ...WEB_TOOLS, ...MEDIA_TOOLS, ...OFFICE_TOOLS, ...AGENT_TOOLS, '@mcp'])]
+    : [...(c.pc || c.ctl ? [...PC_TOOLS, 'game_snapshot', ...OFFICE_TOOLS] : []), ...(c.ctl ? CONTROL_TOOLS : []), ...(c.web ? WEB_TOOLS : []), ...($('#tg-apps').checked && appsOn() ? ['@mcp'] : [])];
+  if (!agent && $('#tg-media').checked) tools.push(...MEDIA_TOOLS.filter((t) => !tools.includes(t)));
   if (tools.length && S.skills.length) tools.push('use_skill');
   await runAgent(c, {
-    tools,
-    system: async () => S.settings.systemPrompt + (await skillsPrompt(c, tools.includes('use_skill'))) + (tools.length ? envNote() + '\nYou have tools to act on the computer' + (c.web ? ' and the internet (web_search needs no API key — use it for anything current or that you are unsure about)' : '') + '. Use them whenever they help; never invent file paths or results.' + (c.ctl ? CONTROL_NOTE : '') + (tools.includes('generate_music') ? CREATIVE_NOTE : '') : ''),
+    tools, maxSteps: agent ? 200 : 40,
+    system: async () => (agent ? AGENT_NOTE : '') + S.settings.systemPrompt + (await skillsPrompt(c, tools.includes('use_skill'))) + (tools.length ? envNote() + '\nYou have tools to act on the computer' + (c.web ? ' and the internet (web_search needs no API key — use it for anything current or that you are unsure about)' : '') + '. Use them whenever they help; never invent file paths or results.' + (c.ctl || agent ? CONTROL_NOTE : '') + (tools.includes('generate_music') ? CREATIVE_NOTE : '') + (tools.includes('@mcp') ? appsNote() : '') : ''),
     render: () => { if (S.chatId === c.id) renderChat(); },
     done: () => {
       saveChats();
@@ -655,8 +703,8 @@ async function sendCode(textArg) {
   if (S.code.mode === 'game') await fillOpenWith();
   const dir = S.code.dir;
   await runAgent(conv, {
-    tools: [...CODE_TOOLS, ...MEDIA_TOOLS, ...(S.skills.length ? ['use_skill'] : []), ...($('#code-ctl').checked ? CONTROL_TOOLS : []), ...($('#code-web').checked ? WEB_TOOLS : []), ...(S.code.mode === 'game' ? ['create_game_project'] : [])],
-    cwd: () => dir, system: async () => codeSystem() + (await skillsPrompt(conv, S.skills.length > 0)),
+    tools: [...CODE_TOOLS, ...MEDIA_TOOLS, ...OFFICE_TOOLS, ...($('#code-apps').checked && appsOn() ? ['@mcp'] : []), ...(S.skills.length ? ['use_skill'] : []), ...($('#code-ctl').checked ? CONTROL_TOOLS : []), ...($('#code-web').checked ? WEB_TOOLS : []), ...(S.code.mode === 'game' ? ['create_game_project'] : [])],
+    cwd: () => dir, system: async () => codeSystem() + ($('#code-apps').checked ? appsNote() : '') + (await skillsPrompt(conv, S.skills.length > 0)),
     render: () => { if (S.code.conv === conv) renderCodeConv(); },
     done: () => { localStorage.setItem('conv:' + dir, JSON.stringify({ messages: conv.messages, skills: conv.skills })); refreshTree(); },
   });
@@ -1563,3 +1611,56 @@ api.on('settings-changed', (s) => { S.settings = s; });
     });
   }
 })();
+
+// ---------------------------------------------------------------- 🔌 Apps (MCP connectors)
+S.mcp = [];
+api.invoke('mcp:status').then((x) => { S.mcp = x; }).catch(() => {});
+api.on('mcp-status', (x) => { S.mcp = x; if (S.view === 'apps') renderAppsList(); });
+api.on('mcp-log', (m) => { const el = $('#apps-log'); if (el) el.textContent = m; });
+const MCP_STATUS = { connected: ['ok', '● Connected'], connecting: ['warn', '◌ Starting…'], error: ['err', '⚠ Error'], stopped: ['muted', '○ Stopped'], off: ['muted', '○ Off'] };
+async function renderApps() {
+  const el = $('#apps-page');
+  el.innerHTML = `<h2>🔌 App connectors</h2>
+    <p class="muted">Connectors let the AI use apps <b>directly</b> (much faster and more reliable than clicking around the screen). They use the open <b>MCP</b> standard and run on your PC, so they keep working offline after a one-time install. Use them in Chat (🔌 Apps or 🚀 Agent) and in Code.</p>
+    <div id="apps-prereq"></div>
+    <h3>Your connectors</h3><div id="apps-list" class="apps-list"></div>
+    <h3>Add a ready-made connector</h3><div id="apps-presets" class="cards"><div class="muted">Loading…</div></div>
+    <p id="apps-log" class="muted small"></p>
+    <h3>Add your own</h3>
+    <div class="card">
+      <div class="row gap wrap"><input id="mcp-name" placeholder="Name (e.g. Unity)" style="max-width:180px"><input id="mcp-cmd" placeholder="Program (e.g. npx, uvx, C:\\tools\\server.exe) — or a local URL like http://127.0.0.1:8080/mcp" style="flex:2"><input id="mcp-args" placeholder="Arguments" style="flex:2"><button class="primary" id="mcp-add">Add</button></div>
+      <details><summary>Paste JSON from another AI app (the standard <code>"mcpServers"</code> format)</summary><textarea id="mcp-json" rows="6" placeholder='{"mcpServers": {"unity": {"command": "node", "args": ["C:/path/to/server.js"]}}}'></textarea><button id="mcp-import">Import</button></details>
+    </div>`;
+  renderAppsList();
+  const { presets, prereqs } = await api.invoke('mcp:presets');
+  S.mcpPrereqs = prereqs;
+  const miss = [!prereqs.npm && ['npm', 'Node.js', 'needed once to install most connectors'], !prereqs.uv && ['uv', 'uv (Python)', 'needed once for the Windows apps, Blender, Git and SQLite connectors']].filter(Boolean);
+  $('#apps-prereq').innerHTML = miss.length ? `<div class="gated">${miss.map(([k, n, why]) => `<div class="row gap"><span><b>${n}</b> is not installed — ${why}.</span><div class="spacer"></div><button class="small primary" data-prereq="${k}">Install ${n}</button></div>`).join('')}</div>` : '';
+  const have = new Set(S.mcp.map((x) => x.preset || x.id));
+  $('#apps-presets').innerHTML = presets.map((p) => `<div class="card"><div class="row gap"><span style="font-size:22px">${p.icon}</span><b>${esc(p.name)}</b><div class="spacer"></div>${have.has(p.id) ? '<span class="cap have">✓ Added</span>' : `<button class="small primary" data-mcpinstall="${p.id}">Install</button>`}</div><div class="muted small">${esc(p.desc)}</div><div class="muted small"><code>${esc(p.pkg)}</code> · ${p.kind === 'npm' ? 'Node.js' : 'Python (uv)'}</div></div>`).join('');
+}
+function renderAppsList() {
+  const el = $('#apps-list'); if (!el) return;
+  el.innerHTML = S.mcp.length ? S.mcp.map((x) => {
+    const [cls, label] = MCP_STATUS[x.status] || ['muted', x.status];
+    return `<div class="card app-conn"><div class="row gap"><span style="font-size:20px">${esc(x.icon)}</span><b>${esc(x.name)}</b><span class="mcp-st ${cls}">${label}</span>${x.status === 'connected' ? `<span class="muted small">${x.tools.length} tools</span>` : ''}<div class="spacer"></div>
+      <label class="chip"><input type="checkbox" data-mcpon="${esc(x.id)}" ${x.enabled ? 'checked' : ''}> On</label><button class="small ghost" data-mcpre="${esc(x.id)}" title="Restart">⟳</button><button class="small ghost" data-mcprm="${esc(x.id)}" title="Remove">✕</button></div>
+      <div class="muted small"><code>${esc(x.command)}</code></div>
+      ${x.error ? `<div class="err small">${esc(x.error)}</div>` : ''}
+      ${x.tools.length ? `<details><summary class="small">What it can do</summary><ul class="small">${x.tools.map((t) => `<li><b>${esc(t.name)}</b> <span class="muted">${esc(t.description)}</span></li>`).join('')}</ul></details>` : ''}</div>`;
+  }).join('') : '<div class="muted">No connectors yet — install one below.</div>';
+}
+$('#view-apps').addEventListener('click', async (e) => {
+  const t = e.target.closest('button'); if (!t) return;
+  const busy = async (fn, msg) => { t.disabled = true; const old = t.textContent; t.textContent = '…'; $('#apps-log').textContent = msg || ''; try { await fn(); } catch (err) { toast(cleanErr(err), 'err'); $('#apps-log').textContent = '⚠ ' + cleanErr(err); } finally { t.disabled = false; t.textContent = old; } };
+  if (t.dataset.mcpinstall) return busy(async () => { S.mcp = await api.invoke('mcp:install', t.dataset.mcpinstall); toast('Connector installed', 'ok'); renderApps(); }, 'Installing… (one time, needs internet)');
+  if (t.dataset.prereq) return busy(async () => { await api.invoke('mcp:installPrereq', t.dataset.prereq); toast('Installed — restart the app if a connector still says it is missing', 'ok'); renderApps(); });
+  if (t.dataset.mcpre) return busy(async () => { S.mcp = await api.invoke('mcp:reconnect', t.dataset.mcpre); renderAppsList(); });
+  if (t.dataset.mcprm) { S.mcp = await api.invoke('mcp:remove', t.dataset.mcprm); return renderApps(); }
+  if (t.id === 'mcp-add') return busy(async () => {
+    const cmd = $('#mcp-cmd').value.trim(); const isUrl = /^https?:\/\//i.test(cmd);
+    S.mcp = await api.invoke('mcp:add', { name: $('#mcp-name').value.trim() || cmd.split(/[\\/]/).pop(), ...(isUrl ? { url: cmd } : { command: cmd, args: $('#mcp-args').value }) }); renderApps();
+  });
+  if (t.id === 'mcp-import') return busy(async () => { S.mcp = await api.invoke('mcp:import', $('#mcp-json').value); renderApps(); });
+});
+$('#view-apps').addEventListener('change', async (e) => { const c = e.target.dataset.mcpon; if (c) { S.mcp = await api.invoke('mcp:enable', c, e.target.checked); renderAppsList(); } });

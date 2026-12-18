@@ -215,3 +215,10 @@ body.nopanel .panel:not(.agent){display:none}
 .jump-wrap{position:relative;height:0;z-index:5}
 .jump-latest{position:absolute;bottom:10px;left:50%;transform:translateX(-50%);border-radius:999px;padding:6px 14px;background:var(--ac);color:#fff;border:none;box-shadow:0 4px 14px rgba(0,0,0,.35);cursor:pointer;font-size:13px}
 .jump-latest.hidden{display:none}
+
+.apps-list{display:flex;flex-direction:column;gap:8px;margin-bottom:14px}
+.mcp-st{font-size:12px} .mcp-st.ok{color:var(--ok)} .mcp-st.err{color:var(--err)} .mcp-st.warn{color:var(--warn)} .mcp-st.muted{color:var(--mu)}
+.plan{border:1px solid var(--bd);border-radius:10px;padding:8px 12px;margin:6px 0;background:var(--bg2)}
+.plan-h{font-weight:600;margin-bottom:4px} .plan-s{padding:2px 0} .plan-s.done{color:var(--mu);text-decoration:line-through} .plan-s.in_progress{color:var(--ac);font-weight:600} .plan-s.failed{color:var(--err)}
+.subagent{border:1px dashed var(--ac);border-radius:10px;padding:6px 10px;margin:6px 0}
+.agent-chip:has(input:checked){border-color:var(--ac);background:rgba(124,92,255,.15)}

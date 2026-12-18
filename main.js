@@ -12,6 +12,8 @@ const { spawn } = require('child_process');
 const computer = require('./computer');
 const skills = require('./skills');
 const media = require('./media');
+const mcp = require('./mcp');
+const office = require('./office');
 const sfx = require('./sfx');
 
 const IS_WIN = process.platform === 'win32';
@@ -577,6 +579,86 @@ async function findGameEngines() {
   return found;
 }
 
+// Creative / editing software the AI can find and drive. "how" tells the AI the most reliable
+// way to make things with it without clicking (command line or scripting); otherwise it can use
+// a connector (🔌 Apps) or operate the window with the screen tools.
+const SOFTWARE = [
+  // 3D
+  { name: 'Blender', cat: '3D', re: /^blender/i, exe: /^blender\.exe$/i, how: 'run_engine_script engine "blender" (Python bpy), or: blender.exe -b file.blend --python script.py; render: -o out_#### -f 1. Connector: 🔌 Blender.' },
+  { name: 'Autodesk Maya', cat: '3D', re: /maya 20/i, exe: /^maya(batch)?\.exe$/i, how: 'mayapy.exe script.py (Python maya.cmds / maya.standalone).' },
+  { name: 'Autodesk 3ds Max', cat: '3D', re: /3ds max/i, exe: /^3dsmax(batch)?\.exe$/i, how: '3dsmaxbatch.exe script.py (pymxs) or MAXScript.' },
+  { name: 'Cinema 4D', cat: '3D', re: /cinema 4d/i, exe: /^(cinema 4d|commandline)\.exe$/i, how: 'Commandline.exe with a Python script.' },
+  { name: 'Houdini', cat: '3D', re: /houdini/i, exe: /^(houdini|hython)\.exe$/i, how: 'hython.exe script.py (Python hou module).' },
+  { name: 'SketchUp', cat: '3D', re: /sketchup/i, exe: /^sketchup\.exe$/i, how: 'Ruby console / extensions; otherwise screen control.' },
+  { name: 'FreeCAD', cat: '3D/CAD', re: /freecad/i, exe: /^freecad(cmd)?\.exe$/i, how: 'FreeCADCmd.exe script.py (Python FreeCAD API) to build and export parts (STEP/STL).' },
+  { name: 'OpenSCAD', cat: '3D/CAD', re: /openscad/i, exe: /^openscad\.exe$/i, how: 'write a .scad file, then: openscad.exe -o out.stl model.scad' },
+  { name: 'MagicaVoxel', cat: '3D', re: /magicavoxel/i, exe: /^magicavoxel\.exe$/i, how: 'screen control.' },
+  // 2D art
+  { name: 'Adobe Photoshop', cat: 'Image', re: /photoshop/i, exe: /^photoshop\.exe$/i, how: 'run an ExtendScript .jsx: Photoshop.exe -r script.jsx (or File > Scripts); otherwise screen control.' },
+  { name: 'Adobe Illustrator', cat: 'Vector', re: /illustrator/i, exe: /^illustrator\.exe$/i, how: 'ExtendScript .jsx (Illustrator.exe -run script.jsx); otherwise screen control.' },
+  { name: 'GIMP', cat: 'Image', re: /^gimp/i, exe: /^gimp(-console)?(-[\d.]+)?\.exe$/i, how: 'batch: gimp-console.exe -i -b "(script-fu commands)" -b "(gimp-quit 0)", or Python-Fu plug-ins.' },
+  { name: 'Krita', cat: 'Image', re: /^krita/i, exe: /^krita\.exe$/i, how: 'krita.exe --export --export-filename out.png in.kra; Python scripter for more.' },
+  { name: 'Inkscape', cat: 'Vector', re: /^inkscape/i, exe: /^inkscape(com)?\.exe$/i, how: 'write SVG files directly, then: inkscape.exe in.svg --export-type=png --export-filename=out.png (also --actions).' },
+  { name: 'Affinity Photo / Designer', cat: 'Image', re: /^affinity/i, exe: /^(photo|designer|publisher)\.exe$/i, how: 'screen control.' },
+  { name: 'Aseprite', cat: 'Pixel art', re: /aseprite/i, exe: /^aseprite\.exe$/i, how: 'aseprite.exe -b --script script.lua (Lua API) or -b in.aseprite --sheet out.png' },
+  { name: 'Paint.NET', cat: 'Image', re: /paint\.net/i, exe: /^paintdotnet\.exe$/i, how: 'screen control.' },
+  { name: 'ImageMagick', cat: 'Image', re: /imagemagick/i, exe: /^magick\.exe$/i, cli: 'magick', how: 'magick in.png -resize 50% out.png (any image processing from the command line).' },
+  { name: 'Spine', cat: '2D animation', re: /^spine/i, exe: /^spine\.exe$/i, how: 'Spine.exe CLI to import/export JSON.' },
+  { name: 'Live2D Cubism', cat: '2D animation', re: /live2d/i, exe: /^cubism.*\.exe$/i, how: 'screen control.' },
+  { name: 'Toon Boom Harmony', cat: '2D animation', re: /harmony/i, exe: /^harmony.*\.exe$/i, how: 'Harmony scripting (JavaScript) or screen control.' },
+  { name: 'Clip Studio Paint', cat: 'Image', re: /clip studio/i, exe: /^clipstudiopaint\.exe$/i, how: 'screen control.' },
+  // video
+  { name: 'DaVinci Resolve', cat: 'Video', re: /davinci resolve/i, exe: /^resolve\.exe$/i, how: 'Python scripting API (DaVinciResolveScript; Studio for external scripts), or screen control.' },
+  { name: 'Adobe Premiere Pro', cat: 'Video', re: /premiere pro/i, exe: /^adobe premiere pro\.exe$/i, how: 'ExtendScript, or screen control. For simple edits make_video / ffmpeg is faster.' },
+  { name: 'Adobe After Effects', cat: 'Video/VFX', re: /after effects/i, exe: /^(afterfx|aerender)\.exe$/i, how: 'AfterFX.exe -r script.jsx; render with aerender.exe -project p.aep -output out.mp4' },
+  { name: 'Shotcut', cat: 'Video', re: /^shotcut/i, exe: /^shotcut\.exe$/i, how: 'write an MLT .mlt project, render with melt.exe; or screen control.' },
+  { name: 'Kdenlive', cat: 'Video', re: /kdenlive/i, exe: /^kdenlive\.exe$/i, how: 'MLT project + melt.exe render; or screen control.' },
+  { name: 'OBS Studio', cat: 'Video capture', re: /^obs studio/i, exe: /^obs64\.exe$/i, how: 'obs-websocket (port 4455) or command line --startrecording.' },
+  { name: 'HandBrake', cat: 'Video', re: /handbrake/i, exe: /^handbrake(cli)?\.exe$/i, how: 'HandBrakeCLI.exe -i in -o out.mp4' },
+  { name: 'ffmpeg', cat: 'Video/Audio', re: /^ffmpeg/i, exe: /^ffmpeg\.exe$/i, cli: 'ffmpeg', how: 'ffmpeg command line for any video/audio conversion, cutting, joining, effects.' },
+  // audio
+  { name: 'Audacity', cat: 'Audio', re: /^audacity/i, exe: /^audacity\.exe$/i, how: 'mod-script-pipe scripting (enable in Preferences > Modules), or screen control; ffmpeg / generate_sfx for simple jobs.' },
+  { name: 'FL Studio', cat: 'Music', re: /fl studio/i, exe: /^fl(64)?\.exe$/i, how: 'FL64.exe /R /Emp3 project.flp renders; Piano roll scripts (Python); otherwise screen control.' },
+  { name: 'Ableton Live', cat: 'Music', re: /ableton live/i, exe: /^ableton live.*\.exe$/i, how: 'write MIDI files and open them; otherwise screen control.' },
+  { name: 'REAPER', cat: 'Music', re: /^reaper/i, exe: /^reaper\.exe$/i, how: 'ReaScript (Lua/Python): reaper.exe -nonewinst script.lua; render projects from the command line.' },
+  { name: 'LMMS', cat: 'Music', re: /^lmms/i, exe: /^lmms\.exe$/i, how: 'lmms.exe --render project.mmpz -o out.wav' },
+  { name: 'MuseScore', cat: 'Music notation', re: /musescore/i, exe: /^musescore\d*\.exe$/i, how: 'write MusicXML, then MuseScore4.exe in.musicxml -o out.pdf / out.mp3' },
+  { name: 'Bitwig Studio', cat: 'Music', re: /bitwig/i, exe: /^bitwig studio\.exe$/i, how: 'screen control.' },
+  // code / office
+  { name: 'Visual Studio Code', cat: 'Code', re: /visual studio code/i, exe: /^code\.exe$/i, cli: 'code', how: 'write files with the file tools, open with: code <folder>.' },
+  { name: 'Visual Studio', cat: 'Code', re: /^visual studio 20/i, exe: /^devenv\.exe$/i, how: 'msbuild / devenv /build from the command line.' },
+  { name: 'JetBrains IDE', cat: 'Code', re: /intellij|pycharm|rider|webstorm|clion/i, exe: /^(idea|pycharm|rider|webstorm|clion)64\.exe$/i, how: 'write files with the file tools, open the folder in the IDE.' },
+  { name: 'Python', cat: 'Code', re: /^python 3/i, exe: /^python\.exe$/i, cli: 'python', how: 'run_command: python script.py (pip install for libraries).' },
+  { name: 'Node.js', cat: 'Code', re: /^node\.js/i, exe: /^node\.exe$/i, cli: 'node', how: 'run_command: node script.js / npm.' },
+  { name: 'Git', cat: 'Code', re: /^git$/i, exe: /^git\.exe$/i, cli: 'git', how: 'run_command: git …  (or the 🔌 Git connector).' },
+  { name: 'Microsoft Word', cat: 'Office', re: /^word$|microsoft word/i, exe: /^winword\.exe$/i, how: 'create_document makes .docx directly; PowerShell COM (Word.Application) to automate Word itself.' },
+  { name: 'Microsoft Excel', cat: 'Office', re: /^excel$|microsoft excel/i, exe: /^excel\.exe$/i, how: 'create_spreadsheet / read_spreadsheet; PowerShell COM (Excel.Application) for charts and macros.' },
+  { name: 'Microsoft PowerPoint', cat: 'Office', re: /^powerpoint$|microsoft powerpoint/i, exe: /^powerpnt\.exe$/i, how: 'create_presentation; PowerShell COM (PowerPoint.Application) for more.' },
+  { name: 'LibreOffice', cat: 'Office', re: /libreoffice/i, exe: /^soffice\.exe$/i, how: 'soffice.exe --headless --convert-to pdf file.docx; Python UNO scripting.' },
+  // game engines and level tools
+  ...ENGINES.filter((e) => !['blender', 'aseprite', 'krita', 'vscode', 'vs'].includes(e.id)).map((e) => ({ name: e.name, cat: 'Game engine', re: e.re, exe: e.exe,
+    how: { godot: 'create_game_project / write .gd and .tscn files; run with godot.exe --path <project>; run_engine_script; 🔌 Godot connector.', unity: 'write C# scripts into Assets/; run_engine_script / Unity.exe -batchmode -executeMethod.', unreal: 'run_engine_script engine "unreal" (Python editor scripting); send_assets_to_engine.' }[e.id] || 'write its project files directly, or screen control.' })),
+];
+async function findSoftware(category) {
+  const apps = await listApps();
+  const found = new Map();
+  const add = (sw, p) => { if (!found.has(sw.name)) found.set(sw.name, { name: sw.name, category: sw.cat, path: p, how: sw.how }); };
+  for (const sw of SOFTWARE) { const a = apps.find((x) => sw.re.test(x.name)); if (a) add(sw, shortcutTarget(a.path) || a.path); }
+  if (IS_WIN) {
+    const pf = [process.env.ProgramFiles || 'C:\\Program Files', process.env['ProgramFiles(x86)'] || 'C:\\Program Files (x86)', process.env.LOCALAPPDATA && path.join(process.env.LOCALAPPDATA, 'Programs'),
+      'C:\\Program Files (x86)\\Steam\\steamapps\\common', 'C:\\Program Files\\Epic Games', path.join(os.homedir(), 'Downloads'), path.join(os.homedir(), 'Desktop')].filter(Boolean);
+    for (const d of pf) await walk(d, (f, e) => { if (!e.isFile() || !/\.exe$/i.test(e.name)) return; for (const sw of SOFTWARE) if (sw.exe.test(e.name)) add(sw, f); }, { maxDepth: 4, timeMs: 6000, skip: /^(node_modules|\.git|Windows Kits|WindowsApps|Common Files|Microsoft\.NET|dotnet|Reference Assemblies|Windows (Defender|Mail|Media Player|NT|Photo Viewer|Security|Sidebar))$/i });
+  }
+  // command-line tools on the PATH
+  for (const sw of SOFTWARE.filter((x) => x.cli && !found.has(x.name))) {
+    const p = await new Promise((res) => require('child_process').execFile(IS_WIN ? 'where' : 'which', [sw.cli], { windowsHide: true, timeout: 8000 }, (e, out) => res(e ? '' : String(out).trim().split(/\r?\n/)[0])));
+    if (p) add(sw, p);
+  }
+  let list = [...found.values()];
+  if (category) list = list.filter((x) => (x.category + ' ' + x.name).toLowerCase().includes(String(category).toLowerCase()));
+  return list.sort((a, b) => a.category.localeCompare(b.category) || a.name.localeCompare(b.name));
+}
+
 const GAME_TEMPLATES = {
   html5: (name) => ({
     'index.html': `<!DOCTYPE html>\n<html><head><meta charset="utf-8"><title>${name}</title>\n<style>html,body{margin:0;background:#111;color:#eee;font-family:sans-serif;overflow:hidden}canvas{display:block;margin:auto;background:#1b1f2a}</style></head>\n<body><canvas id="game" width="960" height="540"></canvas><script src="game.js"></script></body></html>\n`,
@@ -622,6 +704,28 @@ function openPreview(file) {
 const P = (props, required = []) => ({ type: 'object', properties: props, required });
 const str = (d) => ({ type: 'string', description: d });
 const TOOLS = {
+  find_software: { danger: false, description: 'Search this PC for creative and editing software (3D, image, vector, pixel art, animation, video, audio, music, code, office, game engines) and say how to drive each one (command line / scripting / connector). Use it before making something, to pick the best installed tool.',
+    parameters: P({ category: str('Optional filter, e.g. "3D", "Image", "Video", "Music", "Office", "Game engine", or a name like "Blender"') }),
+    run: async ({ category }) => { const l = await findSoftware(category); return l.length ? l.map((x) => `[${x.category}] ${x.name}\n  path: ${x.path}\n  how to use: ${x.how}`).join('\n') + '\n\nIf nothing suitable is installed, make it yourself: write the file directly (SVG, HTML/JS, Python, MIDI/MusicXML, .docx/.xlsx/.pptx, OBJ…), use generate_image / generate_music / generate_sfx / make_video, or install a free tool with run_command (winget install …).' : 'No known creative software found' + (category ? ` for "${category}"` : '') + '. Make it yourself: write the file directly (SVG, HTML/JS, Python, MIDI, .docx…), use generate_image / generate_music / generate_sfx / make_video, or offer to install a free tool (e.g. winget install BlenderFoundation.Blender, GIMP.GIMP, Inkscape.Inkscape, Audacity.Audacity).'; } },
+  create_spreadsheet: { danger: 'outside', description: 'Create an Excel spreadsheet (.xlsx). Cells starting with = are formulas (e.g. "=SUM(B2:B9)"). The first row is the bold header.',
+    parameters: P({ path: str('Where to save, e.g. "budget.xlsx"'), sheets: { type: 'array', description: 'Sheets', items: { type: 'object', properties: { name: { type: 'string' }, rows: { type: 'array', items: { type: 'array', items: {} }, description: 'Rows of cells' } }, required: ['rows'] } } }, ['path', 'sheets']),
+    run: async (a, ctx) => { const f = resolvePath(a.path, ctx.cwd); await fsp.mkdir(path.dirname(f), { recursive: true }); return office.createSpreadsheet(a, f.replace(/(\.xlsx)?$/i, '.xlsx')); } },
+  read_spreadsheet: { danger: false, description: 'Read an Excel (.xlsx) or CSV file: every sheet, tab-separated (formulas show their results).',
+    parameters: P({ path: str('Spreadsheet file') }, ['path']),
+    run: async (a, ctx) => office.readSpreadsheet(resolvePath(a.path, ctx.cwd)) },
+  create_document: { danger: 'outside', description: 'Create a Word document (.docx) from simple markdown: # headings, - bullets, **bold**, | tables |, paragraphs.',
+    parameters: P({ path: str('Where to save, e.g. "report.docx"'), title: str('Document title'), content: str('The text, in simple markdown') }, ['path', 'content']),
+    run: async (a, ctx) => { const f = resolvePath(a.path, ctx.cwd); await fsp.mkdir(path.dirname(f), { recursive: true }); return office.createDocument(a, f.replace(/(\.docx)?$/i, '.docx')); } },
+  create_presentation: { danger: 'outside', description: 'Create a PowerPoint presentation (.pptx): a title slide, then slides with a title, bullet points, an optional image file and speaker notes.',
+    parameters: P({ path: str('Where to save, e.g. "pitch.pptx"'), title: str('Title slide text'), theme: { type: 'string', enum: ['dark', 'light'] }, slides: { type: 'array', items: { type: 'object', properties: { title: { type: 'string' }, bullets: { type: 'array', items: { type: 'string' } }, image: { type: 'string', description: 'Path of an image to show' }, notes: { type: 'string' } }, required: ['title'] } } }, ['path', 'slides']),
+    run: async (a, ctx) => { const f = resolvePath(a.path, ctx.cwd); await fsp.mkdir(path.dirname(f), { recursive: true }); return office.createPresentation({ ...a, slides: (a.slides || []).map((s) => ({ ...s, image: s.image ? resolvePath(s.image, ctx.cwd) : '' })) }, f.replace(/(\.pptx)?$/i, '.pptx')); } },
+  // these two run inside the app window (Agent mode); here only their descriptions live
+  update_plan: { danger: false, description: 'Agent mode: show / update your step-by-step plan as a checklist. Call it first with every step, then again whenever a step starts or finishes.',
+    parameters: P({ steps: { type: 'array', items: { type: 'object', properties: { step: { type: 'string' }, status: { type: 'string', enum: ['pending', 'in_progress', 'done', 'failed'] } }, required: ['step', 'status'] } } }, ['steps']),
+    run: async () => 'Plan updated.' },
+  run_subagent: { danger: false, description: 'Agent mode: give a self-contained sub-task to a helper agent that has the same tools (e.g. research a topic, write one file, check an app). It works on its own and returns a short report. Use it for independent parts of a big task.',
+    parameters: P({ task: str('Exactly what the helper must do and what to report back'), context: str('Facts, file paths or data it needs (optional)') }, ['task']),
+    run: async () => 'Error: helper agents run in the app window.' },
   search_files: { danger: false, description: 'Search the computer for files or folders whose name contains the query. Searches the user folder by default; pass root (e.g. "C:\\\\" or "D:\\\\") to search a whole drive.',
     parameters: P({ query: str('Part of the file/folder name, e.g. "report" or ".blend"'), root: str('Folder to search in (optional)'), max: { type: 'number', description: 'Max results (default 50)' } }, ['query']),
     run: async ({ query, root, max = 50 }, ctx) => {
@@ -962,6 +1066,7 @@ Object.assign(TOOLS, computer.makeTools({
 }));
 
 function toolDanger(name, args, ctx) {
+  if (mcp.isMcpTool(name)) return !!mcp.danger(name);
   const t = TOOLS[name]; if (!t) return false;
   if (t.danger === 'outside') {
     const f = resolvePath(args.path, ctx.cwd);
@@ -1133,10 +1238,11 @@ function registerIpc() {
   handle('llm:chat', chat);
   handle('llm:abort', (id) => { const c = chatAborts.get(id); if (c) c.abort(); return true; });
 
-  handle('tools:schemas', (names) => names.filter((n) => TOOLS[n]).map((n) => ({ type: 'function', function: { name: n, description: TOOLS[n].description, parameters: TOOLS[n].parameters } })));
+  // '@mcp' in the list adds every connected app connector's tools
+  handle('tools:schemas', (names) => [...names.filter((n) => TOOLS[n]).map((n) => ({ type: 'function', function: { name: n, description: TOOLS[n].description, parameters: TOOLS[n].parameters } })), ...(names.includes('@mcp') ? mcp.schemas() : [])]);
   handle('tools:needsApproval', (name, args, ctx) => toolDanger(name, args || {}, ctx || {}));
   handle('tools:run', async (name, args, ctx) => {
-    const t = TOOLS[name];
+    const t = mcp.isMcpTool(name) ? { run: (a) => mcp.call(name, a) } : TOOLS[name];
     if (!t) return `Error: unknown tool "${name}"`;
     try {
       const r = await t.run(args || {}, ctx || {});
@@ -1145,6 +1251,16 @@ function registerIpc() {
     } catch (e) { return 'Error: ' + fmtErr(e); }
   });
   handle('apps:list', (refresh) => listApps(refresh));
+  // app connectors (MCP)
+  handle('mcp:status', () => mcp.status());
+  handle('mcp:presets', async () => ({ presets: mcp.PRESETS.map(({ id, name, icon, kind, pkg, desc }) => ({ id, name, icon, kind, pkg, desc })), prereqs: await mcp.prereqs() }));
+  handle('mcp:install', (id) => mcp.installPreset(id, (m) => send('mcp-log', m)));
+  handle('mcp:installPrereq', (w) => mcp.installPrereq(w, (m) => send('mcp-log', m)));
+  handle('mcp:add', async (s) => { const id = mcp.addServer(s); await mcp.connect(id).catch(() => {}); return mcp.status(); });
+  handle('mcp:import', async (text) => { const ids = mcp.importJson(text); for (const id of ids) await mcp.connect(id).catch(() => {}); return mcp.status(); });
+  handle('mcp:remove', (id) => mcp.removeServer(id));
+  handle('mcp:enable', (id, on) => mcp.setEnabled(id, on));
+  handle('mcp:reconnect', (id) => (id ? mcp.connect(id) : mcp.connectAll()));
   handle('engines:find', findGameEngines);
   handle('project:create', (name, engine) => TOOLS.create_game_project.run({ name, engine }, {}));
 
@@ -1180,6 +1296,8 @@ app.whenReady().then(() => {
   Menu.setApplicationMenu(null);
   registerIpc();
   createWindow();
+  mcp.init({ dataDir: DATA, settings: () => settings, save: (patch) => { settings = { ...settings, ...patch }; saveSettings(); }, send });
+  setTimeout(() => mcp.connectAll().catch(() => {}), 1500);
 });
 app.on('window-all-closed', async () => { await stopServer(); app.quit(); });
-app.on('before-quit', () => { if (server) try { server.proc.kill(); } catch {} });
+app.on('before-quit', () => { mcp.closeAll().catch(() => {}); if (server) try { server.proc.kill(); } catch {} });
