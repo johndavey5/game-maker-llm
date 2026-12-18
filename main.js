@@ -2,21 +2,24 @@
 // Runs local GGUF models with llama.cpp (llama-server), talks to Ollama or any
 // OpenAI-compatible online API, and gives the model tools to use the PC,
 // write code and build games.
-const { app, BrowserWindow, ipcMain, dialog, shell, Menu } = require('electron');
+const { app, BrowserWindow, ipcMain, dialog, shell, Menu, desktopCapturer } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const fsp = fs.promises;
 const os = require('os');
+const crypto = require('crypto');
 const { spawn } = require('child_process');
 const computer = require('./computer');
 const skills = require('./skills');
 const media = require('./media');
+const sfx = require('./sfx');
 
 const IS_WIN = process.platform === 'win32';
 const DATA = app.getPath('userData');
 const SETTINGS_FILE = path.join(DATA, 'settings.json');
 const CHATS_FILE = path.join(DATA, 'chats.json');
 const UA = 'LocalLLMStudio/1.0';
+const HF = process.env.LLM_HF_BASE || 'https://huggingface.co'; // overridable for offline tests
 
 let win = null;
 
@@ -90,40 +93,96 @@ async function walk(root, onEntry, { maxDepth = 12, timeMs = 15000, skip = /^(no
 
 // ---------------------------------------------------------------- downloads
 const downloads = new Map(); // id -> AbortController
-async function download(url, dest, id, headers = {}) {
+const dlJobs = new Map(); // id -> args, so a failed or cancelled download can be retried (it resumes)
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+async function sha256File(file, onProgress) {
+  const h = crypto.createHash('sha256'); const total = (await fsp.stat(file)).size; let done = 0, last = 0;
+  await new Promise((res, rej) => {
+    const rs = fs.createReadStream(file, { highWaterMark: 4 << 20 });
+    rs.on('data', (c) => { h.update(c); done += c.length; const now = Date.now(); if (onProgress && now - last > 300) { last = now; onProgress(done, total); } });
+    rs.on('end', res); rs.on('error', rej);
+  });
+  return h.digest('hex');
+}
+// Robust resumable download: retries with resume, stall detection, size + SHA-256 verification.
+// expect = { size, sha256 } when known (Hugging Face and GitHub give both).
+async function download(url, dest, id, headers = {}, expect = {}) {
+  if (downloads.has(id)) throw new Error('Already downloading ' + path.basename(dest));
   const ctrl = new AbortController();
-  downloads.set(id, ctrl);
+  downloads.set(id, ctrl); dlJobs.set(id, [url, dest, id, headers, expect]);
   const part = dest + '.part';
+  const want = Number(expect.size) || 0; const sha = expect.sha256 ? String(expect.sha256).replace(/^sha256:/, '').toLowerCase() : '';
+  const prog = (o) => send('dl-progress', { id, dest, ...o });
   await fsp.mkdir(path.dirname(dest), { recursive: true });
-  let start = 0;
-  try { start = (await fsp.stat(part)).size; } catch {}
   try {
-    const res = await fetch(url, { headers: { 'User-Agent': UA, ...headers, ...(start ? { Range: `bytes=${start}-` } : {}) }, signal: ctrl.signal, redirect: 'follow' });
-    if (res.status === 200) start = 0;
-    else if (res.status !== 206) throw new Error(`HTTP ${res.status} ${res.statusText}`);
-    const total = start + Number(res.headers.get('content-length') || 0);
-    const ws = fs.createWriteStream(part, { flags: start ? 'a' : 'w' });
-    let done = start, last = 0, lastBytes = start, lastT = Date.now();
-    const reader = res.body.getReader();
-    for (;;) {
-      const { value, done: fin } = await reader.read();
-      if (fin) break;
-      if (!ws.write(Buffer.from(value))) await new Promise((r) => ws.once('drain', r));
-      done += value.length;
-      const now = Date.now();
-      if (now - last > 400) {
-        const speed = (done - lastBytes) / ((now - lastT) / 1000);
-        lastBytes = done; lastT = now; last = now;
-        send('dl-progress', { id, done, total, speed, state: 'downloading' });
-      }
+    // already complete?
+    try { const st = await fsp.stat(dest); if (st.size > 0 && (!want || st.size === want)) { prog({ state: 'done', done: st.size, total: st.size }); return dest; } } catch {}
+    prog({ state: 'starting', done: 0, total: want });
+    const MAX = 10; let total = want;
+    for (let attempt = 1; ; attempt++) {
+      let start = 0; try { start = (await fsp.stat(part)).size; } catch {}
+      if (want && start > want) { await fsp.rm(part, { force: true }); start = 0; }
+      if (want && start === want) break; // nothing left to fetch
+      const attemptCtrl = new AbortController(); const onAbort = () => attemptCtrl.abort(); ctrl.signal.addEventListener('abort', onAbort);
+      let stallTimer = null; const stall = () => { clearTimeout(stallTimer); stallTimer = setTimeout(() => attemptCtrl.abort(new Error('stalled')), 60000); };
+      try {
+        stall();
+        const res = await fetch(url, { headers: { 'User-Agent': UA, ...headers, ...(start ? { Range: `bytes=${start}-` } : {}) }, signal: attemptCtrl.signal, redirect: 'follow' });
+        if (res.status === 416) { // range past the end: the part is complete (or bad)
+          if (!want || start === want) break;
+          await fsp.rm(part, { force: true }); throw new Error('HTTP 416');
+        }
+        if (res.status === 401 || res.status === 403) { const e = new Error(`HTTP ${res.status}: this file needs permission. If it is a gated model, accept its terms on huggingface.co and add your token in Settings.`); e.fatal = true; throw e; }
+        if (res.status === 404) { const e = new Error('HTTP 404: file not found on the server'); e.fatal = true; throw e; }
+        if (res.status === 200) start = 0;
+        else if (res.status !== 206) throw new Error(`HTTP ${res.status} ${res.statusText}`);
+        const len = Number(res.headers.get('content-length') || 0);
+        total = want || (len ? start + len : 0);
+        const ws = fs.createWriteStream(part, { flags: start ? 'a' : 'w' });
+        let done = start, last = Date.now(), lastBytes = start, lastT = Date.now(), speed = 0;
+        try {
+          const reader = res.body.getReader();
+          for (;;) {
+            const { value, done: fin } = await reader.read();
+            if (fin) break;
+            stall();
+            if (!ws.write(Buffer.from(value))) await new Promise((r) => ws.once('drain', r));
+            done += value.length;
+            const now = Date.now();
+            if (now - last > 300) {
+              const inst = (done - lastBytes) / Math.max(0.05, (now - lastT) / 1000); speed = speed ? speed * 0.7 + inst * 0.3 : inst;
+              lastBytes = done; lastT = now; last = now;
+              prog({ state: 'downloading', done, total, speed, eta: total && speed > 0 ? (total - done) / speed : 0, attempt });
+            }
+          }
+        } finally { await new Promise((r) => ws.end(r)); }
+        const got = (await fsp.stat(part)).size;
+        if (total && got < total) throw new Error(`connection closed early (${got} of ${total} bytes)`);
+        if (want && got !== want) { await fsp.rm(part, { force: true }); throw new Error(`wrong size (${got} bytes, expected ${want})`); }
+        break;
+      } catch (e) {
+        if (ctrl.signal.aborted) throw e;
+        if (e.fatal || attempt >= MAX) throw e;
+        const wait = Math.min(30, 2 ** attempt);
+        prog({ state: 'retrying', error: fmtErr(e), attempt, wait });
+        await sleep(wait * 1000);
+        if (ctrl.signal.aborted) throw new Error('cancelled');
+      } finally { clearTimeout(stallTimer); ctrl.signal.removeEventListener('abort', onAbort); }
     }
-    await new Promise((r, j) => ws.end((e) => (e ? j(e) : r())));
+    const size = (await fsp.stat(part)).size;
+    if (sha) {
+      prog({ state: 'verifying', done: 0, total: size });
+      const got = await sha256File(part, (d, t) => prog({ state: 'verifying', done: d, total: t }));
+      if (got !== sha) { await fsp.rm(part, { force: true }); throw new Error('the file was damaged during download (checksum mismatch). Click Retry to download it again.'); }
+    }
+    await fsp.rm(dest, { force: true }).catch(() => {});
     await fsp.rename(part, dest);
-    send('dl-progress', { id, done, total: total || done, state: 'done', dest });
+    prog({ state: 'done', done: size, total: size, verified: !!sha });
+    dlJobs.delete(id);
     return dest;
   } catch (e) {
     const state = ctrl.signal.aborted ? 'cancelled' : 'error';
-    send('dl-progress', { id, state, error: fmtErr(e) });
+    prog({ state, error: state === 'cancelled' ? 'stopped — Retry resumes where it left off' : fmtErr(e) });
     throw e;
   } finally { downloads.delete(id); }
 }
@@ -236,7 +295,7 @@ async function installEngine(variant) {
   await fsp.rm(dir, { recursive: true, force: true });
   for (const asset of assets) {
     const zip = path.join(DATA, 'engine', asset.name);
-    await download(asset.browser_download_url, zip, 'engine:' + asset.name);
+    await download(asset.browser_download_url, zip, 'engine:' + asset.name, {}, { size: asset.size, sha256: (asset.digest || '').startsWith('sha256:') ? asset.digest : '' });
     send('engine-log', `Extracting ${asset.name} ...`);
     await extractZip(zip, dir);
     await fsp.rm(zip, { force: true });
@@ -648,6 +707,106 @@ TOOLS.make_video = {
   run: async (a, ctx) => { const r = await media.makeVideo({ ...a, cwd: ctx.cwd }); send('fs-changed', r.path); return `Video saved to ${r.path} (${r.seconds.toFixed(0)}s to render). Use open_path to play it.`; },
 };
 
+TOOLS.generate_sfx = {
+  danger: false, description: 'Make a game sound effect offline, instantly (no model needed): coin, pickup, powerup, jump, laser, shoot, explosion, hit, hurt, footstep, whoosh, door, thunder, magic, bounce, blip, click, select, error, win, lose. Give a type or just describe it ("big boss explosion"). Same seed = same sound; try other seeds for variations. style "ai" makes a realistic/ambient sound with the music model instead (slower, needs ACE-Step set up). Saves a WAV and plays it.',
+  parameters: P({ description: str('What the sound is, e.g. "player jump", "collect coin", "heavy door"'), type: { type: 'string', enum: sfx.SFX_TYPES, description: 'Preset (optional, picked from the description if left out)' }, path: str('Where to save, e.g. "assets/sfx/jump.wav" (optional)'), pitch: { type: 'number', description: '0.5 = lower/bigger, 2 = higher/smaller (default 1)' }, length: { type: 'number', description: '0.5 = shorter, 2 = longer (default 1)' }, seed: { type: 'number', description: 'Variation number (optional)' }, style: { type: 'string', enum: ['retro', 'ai'], description: 'retro (default, instant 8-bit/arcade style) or ai (realistic, uses ACE-Step)' } }, []),
+  run: async (a, ctx) => {
+    let out;
+    if (a.style === 'ai') {
+      const r = await media.generateMusic({ prompt: `${a.description || a.type || 'sound effect'}, sound effect, foley, no music, no melody, no vocals`, instrumental: true, duration: Math.max(3, Math.min(30, 5 * (Number(a.length) || 1))), format: 'wav', path: a.path ? a.path.replace(/\.\w+$/, '') + '.wav' : undefined, cwd: ctx.cwd, seed: a.seed });
+      out = r.path;
+    } else {
+      const r = sfx.make({ type: a.type, description: a.description, seed: a.seed, pitch: a.pitch, length: a.length });
+      const name = `${r.type}_${r.seed}.wav`;
+      out = a.path ? resolvePath(a.path, ctx.cwd) : path.join(media.mediaDir(), 'sfx', name);
+      if (!/\.wav$/i.test(out)) out += '.wav';
+      await fsp.mkdir(path.dirname(out), { recursive: true });
+      await fsp.writeFile(out, r.wav);
+      a._info = `${r.type}, seed ${r.seed}, ${r.seconds.toFixed(2)}s`;
+    }
+    send('fs-changed', out);
+    send('play-audio', 'data:audio/wav;base64,' + (await fsp.readFile(out)).toString('base64'));
+    return `Sound effect saved to ${out}${a._info ? ` (${a._info})` : ''} and played to the user.`;
+  },
+};
+
+// ---------------------------------------------------------------- game snapshots
+const sleepMs = (ms) => new Promise((r) => setTimeout(r, ms));
+async function windowSources() { return desktopCapturer.getSources({ types: ['window'], thumbnailSize: { width: 1600, height: 1000 }, fetchWindowIcons: false }); }
+async function snapHtml(file, { wait = 1500, keys = [], width = 1280, height = 720 } = {}) {
+  const w = new BrowserWindow({ width, height, show: false, useContentSize: true, webPreferences: { sandbox: true, backgroundThrottling: false, offscreen: false } });
+  try {
+    await w.loadFile(file);
+    await sleepMs(wait);
+    for (const k of keys) { // hold each key briefly so the game reacts (move, jump, start...)
+      const keyCode = { space: 'Space', ' ': 'Space', enter: 'Enter', up: 'Up', down: 'Down', left: 'Left', right: 'Right', arrowup: 'Up', arrowdown: 'Down', arrowleft: 'Left', arrowright: 'Right', esc: 'Escape', escape: 'Escape' }[String(k).toLowerCase()] || String(k);
+      w.webContents.sendInputEvent({ type: 'keyDown', keyCode }); if (keyCode.length === 1) w.webContents.sendInputEvent({ type: 'char', keyCode });
+      await sleepMs(350); w.webContents.sendInputEvent({ type: 'keyUp', keyCode }); await sleepMs(100);
+    }
+    if (keys.length) await sleepMs(400);
+    return await w.webContents.capturePage();
+  } finally { w.destroy(); }
+}
+async function snapWindow(match) {
+  const m = String(match).toLowerCase();
+  const src = (await windowSources()).filter((s) => s.name.toLowerCase().includes(m) && !/local llm studio/i.test(s.name));
+  if (!src.length) return null;
+  return { img: src[0].thumbnail, name: src[0].name };
+}
+TOOLS.game_snapshot = {
+  danger: false, description: 'Take a picture of the game you are making and show it to the user (and to you, if the model can see images). For HTML5 games it renders the page itself (optionally pressing keys first to start/move). For Godot or pygame projects it can run the game, capture its window and close it. Or capture any open window by title (Godot/Unity/Unreal editor, Blender, a running game). Use it after making changes, when the user asks to see the game, or to check your work.',
+  parameters: P({ path: str('HTML file or project folder (Godot project / pygame folder with main.py). Optional when window is given.'), window: str('Capture an open window whose title contains this text instead, e.g. "Godot", "Unreal Editor", "My Game"'), run: { type: 'boolean', description: 'Godot/pygame: start the game, take the picture, then close it (default true when path is a Godot/pygame project)' }, keys: { type: 'array', items: { type: 'string' }, description: 'HTML5 only: keys to press before the picture, e.g. ["Enter","ArrowRight","Space"]' }, wait_ms: { type: 'number', description: 'How long to let the game run first (default 1500 for HTML, 4000 for Godot/pygame)' }, width: { type: 'number' }, height: { type: 'number' } }, []),
+  run: async (a, ctx) => {
+    let img, label, saveDir = ctx.cwd || settings.workspace;
+    if (a.window) {
+      const r = await snapWindow(a.window);
+      if (!r) return `No open window with "${a.window}" in its title. Open windows: ${(await windowSources()).map((s) => s.name).filter(Boolean).slice(0, 30).join(' | ')}`;
+      img = r.img; label = `window "${r.name}"`;
+    } else {
+      if (!a.path) return 'Give path (HTML file or project folder) or window (title text).';
+      let target = resolvePath(a.path, ctx.cwd);
+      const st = await fsp.stat(target).catch(() => null); if (!st) return 'Not found: ' + target;
+      const dir = st.isDirectory() ? target : path.dirname(target); saveDir = dir;
+      const has = (f) => fs.existsSync(path.join(dir, f));
+      if (st.isDirectory() && has('index.html')) target = path.join(dir, 'index.html');
+      if (/\.html?$/i.test(target)) {
+        img = await snapHtml(target, { wait: Number(a.wait_ms) || 1500, keys: a.keys || [], width: Number(a.width) || 1280, height: Number(a.height) || 720 });
+        label = path.basename(target) + (a.keys && a.keys.length ? ` after pressing ${a.keys.join(', ')}` : '');
+      } else if (has('project.godot') || has('main.py')) {
+        if (a.run === false) return 'Set run true, or open the game yourself and use window.';
+        let exe, args;
+        if (has('project.godot')) { const en = (await findGameEngines()).find((x) => x.id === 'godot'); if (!en || !/\.exe$/i.test(en.target)) return 'Godot was not found on this PC.'; exe = en.target; args = ['--path', dir]; }
+        else { exe = IS_WIN ? 'python' : 'python3'; args = [path.join(dir, 'main.py')]; }
+        const before = new Set((await windowSources()).map((s) => s.id));
+        const p = spawn(exe, args, { cwd: dir, windowsHide: false });
+        let failed = ''; p.on('error', (e) => (failed = e.message)); let errOut = ''; p.stderr && p.stderr.on('data', (d) => (errOut = (errOut + d).slice(-3000)));
+        try {
+          const until = Date.now() + Math.max(2000, Number(a.wait_ms) || 4000);
+          let found = null;
+          while (Date.now() < until || !found) {
+            await sleepMs(500);
+            if (failed) return 'Could not start the game: ' + failed;
+            if (p.exitCode != null) return `The game closed right away (exit ${p.exitCode}).\n${errOut}`;
+            found = (await windowSources()).find((s) => !before.has(s.id) && !/local llm studio/i.test(s.name)) || found;
+            if (Date.now() > until + 8000) break;
+          }
+          if (!found) return 'The game started but no new window appeared.\n' + errOut;
+          await sleepMs(300);
+          const fresh = (await windowSources()).find((s) => s.id === found.id) || found;
+          img = fresh.thumbnail; label = `running game window "${fresh.name}"`;
+        } finally { try { p.kill(); } catch {} if (IS_WIN && p.pid) spawn('taskkill', ['/pid', String(p.pid), '/T', '/F'], { windowsHide: true }).on('error', () => {}); }
+      } else return 'This folder has no index.html, project.godot or main.py. Use window to capture an open app instead.';
+    }
+    if (!img || img.isEmpty()) return 'The snapshot came out empty (the window may be minimized).';
+    const snapDir = path.join(saveDir, 'snapshots'); await fsp.mkdir(snapDir, { recursive: true });
+    const file = path.join(snapDir, `snapshot-${new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19)}.png`);
+    await fsp.writeFile(file, img.toPNG());
+    send('fs-changed', file);
+    const sz = img.getSize(); const small = sz.width > 1280 ? img.resize({ width: 1280 }) : img;
+    return { text: `Snapshot of ${label} (${sz.width}x${sz.height}) saved to ${file} and shown to the user.`, image: 'data:image/jpeg;base64,' + small.toJPEG(85).toString('base64'), show: true, see: true };
+  },
+};
+
 // ---------------------------------------------------------------- game engine / editor bridge
 async function detectProject(dir) {
   let st; try { st = await fsp.stat(dir); } catch { throw new Error('Project not found: ' + dir); }
@@ -784,6 +943,8 @@ function registerIpc() {
   handle('media:music', async (o) => { const r = await media.generateMusic(o); send('fs-changed', r.path); const mime = /\.wav$/i.test(r.path) ? 'audio/wav' : 'audio/mpeg'; return { ...r, url: `data:${mime};base64,` + (await fsp.readFile(r.path)).toString('base64') }; });
   handle('media:musicList', async () => { const d = path.join(media.mediaDir(), 'music'); const out = []; for (const f of await fsp.readdir(d).catch(() => [])) if (/\.(mp3|wav)$/i.test(f)) { const p = path.join(d, f); out.push({ path: p, name: f, mtime: (await fsp.stat(p)).mtimeMs }); } return out.sort((a, b) => b.mtime - a.mtime).slice(0, 50); });
   handle('media:audioUrl', async (p) => `data:${/\.wav$/i.test(p) ? 'audio/wav' : 'audio/mpeg'};base64,` + (await fsp.readFile(p)).toString('base64'));
+  handle('sfx:make', async (o) => { const r = sfx.make(o); const dir = path.join(media.mediaDir(), 'sfx'); await fsp.mkdir(dir, { recursive: true }); const file = path.join(dir, `${r.type}_${r.seed}.wav`); await fsp.writeFile(file, r.wav); return { path: file, type: r.type, seed: r.seed, seconds: r.seconds, url: 'data:audio/wav;base64,' + r.wav.toString('base64') }; });
+  handle('sfx:types', () => sfx.SFX_TYPES);
   handle('media:installFfmpeg', () => media.installFfmpeg());
   handle('media:video', async (o) => { const r = await media.makeVideo(o); send('fs-changed', r.path); return r; });
   handle('media:cancel', () => media.cancel());
@@ -825,7 +986,7 @@ function registerIpc() {
   handle('models:delete', async (p) => { if (server && server.model === p) await stopServer(); await shell.trashItem(p); return true; });
 
   handle('hf:search', async (q, sort = 'downloads') => {
-    const url = `https://huggingface.co/api/models?search=${encodeURIComponent(q)}&filter=gguf&sort=${sort}&direction=-1&limit=40`;
+    const url = `${HF}/api/models?search=${encodeURIComponent(q)}&filter=gguf&sort=${sort}&direction=-1&limit=40`;
     const r = await fetch(url, { headers: { 'User-Agent': UA, ...(settings.hfToken ? { Authorization: 'Bearer ' + settings.hfToken } : {}) } });
     if (!r.ok) throw new Error('Hugging Face: HTTP ' + r.status);
     return (await r.json()).map((m) => ({ id: m.id, downloads: m.downloads, likes: m.likes, updated: m.lastModified, tags: m.tags || [], pipeline: m.pipeline_tag }));
@@ -833,23 +994,37 @@ function registerIpc() {
   handle('hf:files', async (repo) => {
     const out = [];
     async function tree(p) {
-      const r = await fetch(`https://huggingface.co/api/models/${repo}/tree/main${p ? '/' + p : ''}`, { headers: { 'User-Agent': UA, ...(settings.hfToken ? { Authorization: 'Bearer ' + settings.hfToken } : {}) } });
+      const r = await fetch(`${HF}/api/models/${repo}/tree/main${p ? '/' + p : ''}`, { headers: { 'User-Agent': UA, ...(settings.hfToken ? { Authorization: 'Bearer ' + settings.hfToken } : {}) } });
       if (!r.ok) throw new Error('Hugging Face: HTTP ' + r.status);
       for (const f of await r.json()) {
         if (f.type === 'directory') await tree(f.path);
-        else if (/\.gguf$/i.test(f.path)) out.push({ path: f.path, size: (f.lfs && f.lfs.size) || f.size });
+        else if (/\.gguf$/i.test(f.path)) out.push({ path: f.path, size: (f.lfs && f.lfs.size) || f.size, sha256: (f.lfs && f.lfs.oid) || '' });
       }
     }
     await tree('');
     let readme = '';
-    try { readme = (await (await fetch(`https://huggingface.co/${repo}/raw/main/README.md`)).text()).slice(0, 4000); } catch {}
+    try { readme = (await (await fetch(`${HF}/${repo}/raw/main/README.md`)).text()).slice(0, 4000); } catch {}
     return { files: out, readme };
   });
-  handle('hf:download', async (repo, file) => {
-    const dest = path.join(settings.modelsDir, repo.replace('/', path.sep), ...file.split('/'));
+  handle('hf:download', async (repo, file, meta = {}) => {
+    // image / voice / music GGUFs go into their own folders so they don't show up as chat models
+    const sub = { image: 'image', voice: 'voice', music: 'music' }[meta.kind] || '';
+    const dest = path.join(settings.modelsDir, ...(sub ? [sub] : []), repo.replace('/', path.sep), ...file.split('/'));
     const id = `${repo}/${file}`;
-    download(`https://huggingface.co/${repo}/resolve/main/${file.split('/').map(encodeURIComponent).join('/')}?download=true`, dest, id, settings.hfToken ? { Authorization: 'Bearer ' + settings.hfToken } : {}).catch(() => {});
+    download(`${HF}/${repo}/resolve/main/${file.split('/').map(encodeURIComponent).join('/')}?download=true`, dest, id, settings.hfToken ? { Authorization: 'Bearer ' + settings.hfToken } : {}, { size: meta.size, sha256: meta.sha256 }).catch(() => {});
     return id;
+  });
+  handle('dl:retry', (id) => { const j = dlJobs.get(id); if (!j) throw new Error('Nothing to retry'); download(...j).catch(() => {}); return true; });
+  handle('dl:active', () => [...downloads.keys()]);
+  // every GGUF model on Hugging Face, page by page (cursor from the Link header)
+  handle('hf:browse', async ({ q = '', sort = 'downloads', pipeline = '', next = '' } = {}) => {
+    const url = next || `${HF}/api/models?filter=gguf${pipeline ? '&pipeline_tag=' + encodeURIComponent(pipeline) : ''}${q ? '&search=' + encodeURIComponent(q) : ''}&sort=${encodeURIComponent(sort)}&direction=-1&limit=100`;
+    if (!url.startsWith(HF + '/api/models?')) throw new Error('Bad page URL');
+    const r = await fetch(url, { headers: { 'User-Agent': UA, ...(settings.hfToken ? { Authorization: 'Bearer ' + settings.hfToken } : {}) } });
+    if (!r.ok) throw new Error('Hugging Face: HTTP ' + r.status);
+    const m = (r.headers.get('link') || '').match(/<([^>]+)>;\s*rel="next"/);
+    const items = (await r.json()).map((x) => ({ id: x.id, downloads: x.downloads, likes: x.likes, updated: x.lastModified, tags: x.tags || [], pipeline: x.pipeline_tag }));
+    return { items, next: m ? m[1] : '' };
   });
   handle('dl:cancel', (id) => { const c = downloads.get(id); if (c) c.abort(); return true; });
 
@@ -875,7 +1050,7 @@ function registerIpc() {
     if (!t) return `Error: unknown tool "${name}"`;
     try {
       const r = await t.run(args || {}, ctx || {});
-      if (r && typeof r === 'object') return { text: clip(r.text, 60000), image: r.image, show: r.show };
+      if (r && typeof r === 'object') return { text: clip(r.text, 60000), image: r.image, show: r.show, see: r.see };
       return clip(r, 60000);
     } catch (e) { return 'Error: ' + fmtErr(e); }
   });

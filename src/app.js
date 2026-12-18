@@ -152,7 +152,7 @@ function renderMsg(m, conv, idx) {
   if (m.role === 'user') {
     const imgs = Array.isArray(m.content) ? m.content.filter((p) => p.type === 'image_url').map((p) => `<img class="shot" src="${esc(p.image_url.url)}">`).join('') : '';
     const txt = m.display || (Array.isArray(m.content) ? m.content.filter((p) => p.type === 'text').map((p) => p.text).join('\n') : m.content);
-    el.innerHTML = m.auto ? `<div class="who">📸 Screen the AI saw</div>${imgs}` : `<div class="who">You</div><div class="bubble">${esc(txt)}${imgs}</div>`;
+    el.innerHTML = m.auto ? `<div class="who">📸 Image the AI looked at</div>${imgs}` : `<div class="who">You</div><div class="bubble">${esc(txt)}${imgs}</div>`;
   } else if (m.role === 'assistant') {
     const [think, body] = splitThink(m.content);
     const reasoning = (m.reasoning || '') + (think || '');
@@ -267,7 +267,7 @@ async function runAgent(conv, o) {
         }
         if (result === undefined) result = await api.invoke('tools:run', name, args, ctx);
         let shown;
-        if (result && typeof result === 'object' && result.show) { shown = result.image; result = result.text; }
+        if (result && typeof result === 'object' && result.show) { shown = result.image; if (result.see && canSee()) images.push(result.image); result = result.text; }
         if (result && typeof result === 'object') {
           if (canSee()) images.push(result.image);
           else result.text += '\n(The current model cannot see images. Use ui_elements and list_windows to read the screen instead, or load a vision model.)';
@@ -278,7 +278,7 @@ async function runAgent(conv, o) {
         render();
         if (conv.stopped) break;
       }
-      for (const img of images) conv.messages.push({ role: 'user', auto: true, content: [{ type: 'text', text: 'Here is the screenshot you just took. Decide your next action.' }, { type: 'image_url', image_url: { url: img } }] });
+      for (const img of images) conv.messages.push({ role: 'user', auto: true, content: [{ type: 'text', text: 'Here is the image from the tool you just used (screenshot / game snapshot). Look at it and decide your next action.' }, { type: 'image_url', image_url: { url: img } }] });
       if (images.length) render();
       if (conv.stopped) break;
     }
@@ -392,16 +392,17 @@ $('#tg-pc').onchange = $('#tg-web').onchange = $('#tg-ctl').onchange = () => { c
 const PC_TOOLS = ['search_files', 'list_apps', 'open_app', 'open_path', 'list_dir', 'read_file', 'write_file', 'edit_file', 'make_dir', 'delete_path', 'run_command', 'system_info', 'find_game_engines', 'create_game_project', 'open_in_game_engine', 'preview_html'];
 const WEB_TOOLS = ['web_search', 'fetch_url'];
 const CONTROL_TOOLS = ['screenshot', 'list_windows', 'focus_window', 'ui_elements', 'click_element', 'set_text', 'mouse_click', 'mouse_move', 'mouse_drag', 'scroll', 'type_text', 'press_keys', 'wait'];
-const MEDIA_TOOLS = ['generate_image', 'generate_speech', 'generate_music', 'make_video', 'send_assets_to_engine', 'run_engine_script'];
+const MEDIA_TOOLS = ['generate_image', 'generate_speech', 'generate_music', 'generate_sfx', 'game_snapshot', 'make_video', 'send_assets_to_engine', 'run_engine_script'];
 const CREATIVE_NOTE = `
-Creative studio (all offline): generate_image (Ideogram 4.6 Dev: characters, sprites, backgrounds, storyboards), generate_speech (Qwen3-TTS: character voices, narration), generate_music (ACE-Step: songs and soundtracks in any genre), make_video (scenes of image + voice + background music into an MP4).
+Creative studio (all offline): generate_image (Ideogram 4.6 Dev: characters, sprites, backgrounds, storyboards), generate_speech (Qwen3-TTS: character voices, narration), generate_music (ACE-Step: songs and soundtracks in any genre), generate_sfx (instant game sound effects: coin, jump, laser, explosion, hit, powerup, footstep, UI clicks...), make_video (scenes of image + voice + background music into an MP4), game_snapshot (a picture of the game you are making: renders HTML5 games, runs Godot/pygame games, or captures any editor/game window).
 When the user asks for a cartoon, animation, game, trailer or story — especially while connected to Unreal Engine, Unity, Godot, Blender or another editor — USE THESE TOOLS YOURSELF, do not just describe what to do:
 1. Plan briefly (story/scenes or game design, art style, characters, voices).
 2. Make the art with generate_image (keep one consistent style; reuse the same character description, or pass an earlier image in ref_images for consistency). Save into the project (e.g. assets/art/...).
 3. Make each line of dialogue/narration with generate_speech (one WAV per line, a fitting speaker per character).
-4. Make music with generate_music (instrumental for background/level music; use .wav when the target is Unreal).
+4. Make music with generate_music (instrumental for background/level music; use .wav when the target is Unreal) and sound effects with generate_sfx (save them into the project, e.g. assets/sfx/jump.wav, and hook them up in the code).
 5. Cartoon/video: call make_video with the scenes (image + its voice line) and the music. Game: write the code/scenes and call send_assets_to_engine to put the assets into the engine project (Unreal Content/AI_Assets, Unity Assets/AI_Assets, Godot res://ai_assets), then use run_engine_script (Unreal/Blender Python, Godot GDScript) or the editor UI (screen control) to place them in levels/scenes.
-6. Finish with a list of the files you made and where they are.`;
+6. When the user asks to see the game (or after big changes), call game_snapshot to show a picture of it.
+7. Finish with a list of the files you made and where they are.`;
 const CODE_TOOLS = ['list_dir', 'read_file', 'write_file', 'edit_file', 'make_dir', 'delete_path', 'search_in_files', 'run_command', 'preview_html', 'open_path', 'open_app', 'list_apps', 'search_files', 'find_game_engines', 'open_in_game_engine', 'system_info'];
 const CONTROL_NOTE = `\n\nYou can operate any app on this PC like a human: open_app / focus_window to bring an app up, ui_elements to read its buttons and fields (with positions), click_element / set_text to use them, and type_text, press_keys, mouse_click, scroll, mouse_drag for everything else. screenshot shows you the screen (if you can see images). Work in small steps: act, then check the result (ui_elements or screenshot), then continue until the task is complete.`;
 
@@ -425,8 +426,8 @@ async function sendChat() {
   if (c.title === 'New chat') c.title = text.slice(0, 48) || S.chatAttach[0].name;
   S.chatAttach = []; renderAttach(); input.value = '';
   renderChatList(); renderChat();
-  const tools = [...(c.pc || c.ctl ? PC_TOOLS : []), ...(c.ctl ? CONTROL_TOOLS : []), ...(c.web ? WEB_TOOLS : [])];
-  if ($('#tg-media').checked) tools.push(...MEDIA_TOOLS);
+  const tools = [...(c.pc || c.ctl ? [...PC_TOOLS, 'game_snapshot'] : []), ...(c.ctl ? CONTROL_TOOLS : []), ...(c.web ? WEB_TOOLS : [])];
+  if ($('#tg-media').checked) tools.push(...MEDIA_TOOLS.filter((t) => !tools.includes(t)));
   if (tools.length && S.skills.length) tools.push('use_skill');
   await runAgent(c, {
     tools,
@@ -588,7 +589,8 @@ function codeSystem() {
   const files = S.code.tree.filter((f) => !f.dir).slice(0, 200).map((f) => f.rel).join('\n') || '(empty)';
   let s = `You are an expert software engineer working OFFLINE on the user's PC inside the project folder:\n${S.code.dir}\n` +
     `Project files:\n${files}\n` + (S.code.file ? `The user currently has this file open: ${S.code.file.path}\n` : '') +
-    `\nRules:\n- Use tools to look at and change files. Use relative paths inside the project.\n- When creating or rewriting a file, call write_file with the COMPLETE file content — never leave placeholders like "rest of code here". Use edit_file for small changes.\n- Make code that runs without extra setup when possible.\n- For web/HTML projects, call preview_html to show the result. Use run_command (${S.sys.platform === 'win32' ? 'PowerShell' : 'shell'}) to run scripts, install packages or build.\n- You can create game art and images offline with generate_image (save them into the project, e.g. assets/), and voice lines / narration with generate_speech (WAV files), music with generate_music, and videos with make_video.
+    `\nRules:\n- Use tools to look at and change files. Use relative paths inside the project.\n- When creating or rewriting a file, call write_file with the COMPLETE file content — never leave placeholders like "rest of code here". Use edit_file for small changes.\n- Make code that runs without extra setup when possible.\n- For web/HTML projects, call preview_html to show the result. Use run_command (${S.sys.platform === 'win32' ? 'PowerShell' : 'shell'}) to run scripts, install packages or build.\n- You can create game art and images offline with generate_image (save them into the project, e.g. assets/), and voice lines / narration with generate_speech (WAV files), music with generate_music, sound effects with generate_sfx (WAV, instant), and videos with make_video.
+- When the user asks to see the game, or to check your work after changes, call game_snapshot (HTML5: path to index.html, optionally keys to press first; Godot/pygame: the project folder; or window: an editor/game window title). The picture is shown to the user.
 - You have full access to this PC: you may open and operate other apps (editors, game engines, browsers, terminals) when the user asks or when it helps.
 - Work step by step until the task is done, then give a short summary of what you changed and how to run it.`;
   if (S.code.mode === 'game') {
@@ -693,7 +695,41 @@ function guessCaps(id, tags = [], pipeline = '') {
     coding: /coder|codestral|devstral|starcoder|code-?llama|deepseek-coder|codegemma|codeqwen/i.test(s) ? 1 : 0,
   };
 }
-S.dz = { tab: 'catalog', caps: new Set(), results: [], localCaps: {}, searched: false };
+S.dz = { tab: 'catalog', caps: new Set(), results: [], localCaps: {}, searched: false, all: [], allNext: '', allLoaded: false, allBusy: false, allKey: '' };
+// where a downloaded model belongs: chat models in the models folder, others in the 🎨 Create folders
+function kindOf(pipeline, repo = '') {
+  if (pipeline === 'text-to-image' || /stable-diffusion|sdxl|flux|ideogram|sd3|hidream|qwen-image|z-image|wan2|chroma/i.test(repo) && !/vl|instruct|chat/i.test(repo)) return 'image';
+  if (/ace-?step|music|song/i.test(repo) || (pipeline === 'text-to-audio' && !/tts|speech|voice/i.test(repo))) return 'music';
+  if (pipeline === 'text-to-speech' || /tts|outetts|orpheus|kokoro/i.test(repo)) return 'voice';
+  return '';
+}
+const PIPE_LABEL = { 'text-generation': '💬 Text', 'image-text-to-text': '👁 Vision', 'text-to-image': '🖼 Image gen', 'text-to-speech': '🗣 TTS', 'automatic-speech-recognition': '🎙 Speech-to-text', 'text-to-audio': '🎵 Audio', 'feature-extraction': '🔢 Embeddings', 'sentence-similarity': '🔢 Embeddings', 'image-to-image': '🖼 Image edit', 'any-to-any': '✨ Multimodal' };
+async function loadAll(more) {
+  const key = [$('#hf-q').value.trim(), $('#all-type').value, $('#hf-sort').value].join('|');
+  if (!more && S.dz.allKey === key && S.dz.allLoaded) return;
+  if (S.dz.allBusy) return;
+  if (!more) { S.dz.all = []; S.dz.allNext = ''; S.dz.allKey = key; }
+  S.dz.allBusy = true; S.dz.allLoaded = true; renderAllList();
+  try {
+    const r = await api.invoke('hf:browse', more && S.dz.allNext ? { next: S.dz.allNext } : { q: $('#hf-q').value.trim(), pipeline: $('#all-type').value, sort: $('#hf-sort').value });
+    const seen = new Set(S.dz.all.map((m) => m.id));
+    S.dz.all.push(...r.items.filter((m) => !seen.has(m.id)).map((m) => ({ ...m, caps: guessCaps(m.id, m.tags, m.pipeline) })));
+    S.dz.allNext = r.next; S.dz.allErr = '';
+  } catch (e) { S.dz.allErr = cleanErr(e); if (!more) S.dz.allLoaded = false; }
+  S.dz.allBusy = false;
+  if (S.dz.tab === 'all') renderAllList();
+}
+function renderAllList() {
+  const box = $('#hf-results'); if (S.dz.tab !== 'all') return;
+  const list = S.dz.all.filter((m) => passCaps(m.caps));
+  box.innerHTML = `<div class="muted small" style="padding:2px 4px 6px">${S.dz.all.length.toLocaleString()} models shown${S.dz.allNext ? ' · more load as you scroll' : S.dz.all.length ? ' · that is all of them' : ''}${S.dz.caps.size ? ` · ${list.length} match your filters` : ''}</div>`
+    + list.map((m) => dzItem(m.id, m.caps, `${PIPE_LABEL[m.pipeline] || '📦 GGUF'} · ⬇ ${(m.downloads || 0).toLocaleString()} · ♥ ${m.likes || 0}`)).join('')
+    + (S.dz.allErr ? `<div class="err">${esc(S.dz.allErr)}<br><span class="muted">Browsing needs an internet connection.</span></div>` : '')
+    + (S.dz.allBusy ? '<div class="muted" style="padding:8px">Loading models from Hugging Face… (no account or API key needed)</div>' : S.dz.allNext ? '<button id="all-more" class="ghost" style="width:100%;margin:6px 0">Load more models ⬇</button>' : '');
+}
+$('#hf-results').addEventListener('scroll', (e) => { const el = e.target; if (S.dz.tab === 'all' && S.dz.allNext && !S.dz.allBusy && el.scrollTop + el.clientHeight > el.scrollHeight - 400) loadAll(true); });
+$('#hf-results').addEventListener('click', (e) => { if (e.target.id === 'all-more') { e.stopPropagation(); loadAll(true); } }, true);
+$('#all-type').onchange = () => loadAll(false);
 const haveRepo = (repo) => S.models.some((m) => m.path.toLowerCase().includes(repo.replace('/', sep).toLowerCase()));
 const passCaps = (c) => [...S.dz.caps].every((k) => c && c[k]);
 function dzItem(id, caps, extra) {
@@ -704,7 +740,9 @@ async function renderDz() {
   $$('#dz-tabs button').forEach((b) => b.classList.toggle('active', b.dataset.tab === S.dz.tab));
   $$('#cap-chips .chip').forEach((c) => c.classList.toggle('on', S.dz.caps.has(c.dataset.cap)));
   const box = $('#hf-results'); const qtxt = $('#hf-q').value.trim().toLowerCase();
-  $('#hf-sort').classList.toggle('hidden', S.dz.tab !== 'search');
+  $('#hf-sort').classList.toggle('hidden', S.dz.tab !== 'search' && S.dz.tab !== 'all');
+  $('#all-type').classList.toggle('hidden', S.dz.tab !== 'all');
+  if (S.dz.tab === 'all') { renderAllList(); return loadAll(false); }
   if (S.dz.tab === 'catalog') {
     const list = CATALOG.filter((m) => passCaps(m.caps) && (!qtxt || (m.repo + m.desc).toLowerCase().includes(qtxt)));
     box.innerHTML = list.map((m) => dzItem(m.repo, m.caps, m.size).replace('</div></div></div>', `</div><div class="desc">${esc(m.desc)}</div></div></div>`)).join('') || '<div class="muted">No catalog models match. Try the 🔎 Search tab.</div>';
@@ -738,13 +776,13 @@ async function hfSearch() {
   } catch (e) { $('#hf-results').innerHTML = `<div class="err">${esc(cleanErr(e))}<br><span class="muted">Searching needs an internet connection. Already-downloaded models keep working offline.</span></div>`; }
 }
 $('#dz-tabs').onclick = (e) => { const b = e.target.closest('[data-tab]'); if (b) { S.dz.tab = b.dataset.tab; renderDz(); } };
-$('#cap-chips').onclick = (e) => { const c = e.target.closest('[data-cap]'); if (!c) return; S.dz.caps.has(c.dataset.cap) ? S.dz.caps.delete(c.dataset.cap) : S.dz.caps.add(c.dataset.cap); if (S.dz.tab === 'search' && !$('#hf-q').value.trim()) hfSearch(); else renderDz(); };
+$('#cap-chips').onclick = (e) => { const c = e.target.closest('[data-cap]'); if (!c) return; S.dz.caps.has(c.dataset.cap) ? S.dz.caps.delete(c.dataset.cap) : S.dz.caps.add(c.dataset.cap); if (S.dz.tab === 'search' && !$('#hf-q').value.trim()) hfSearch(); else if (S.dz.tab === 'all') renderAllList(); else renderDz(); };
 $('#hf-chips').innerHTML = ['qwen3', 'llama', 'gemma', 'mistral', 'deepseek', 'phi', 'abliterated', 'uncensored', 'coder', 'bartowski', 'unsloth'].map((q) => `<span class="chip" data-q="${q}">${q}</span>`).join('');
-$('#hf-chips').onclick = (e) => { const c = e.target.closest('[data-q]'); if (c) { $('#hf-q').value = c.dataset.q; hfSearch(); } };
-$('#hf-go').onclick = hfSearch;
-$('#hf-q').onkeydown = (e) => { if (e.key === 'Enter') { S.dz.tab === 'search' || !e.target.value.trim() ? hfSearch() : (S.dz.tab === 'catalog' ? hfSearch() : renderDz()); } };
-$('#hf-q').oninput = () => { if (S.dz.tab !== 'search') renderDz(); };
-$('#hf-sort').onchange = hfSearch;
+$('#hf-chips').onclick = (e) => { const c = e.target.closest('[data-q]'); if (c) { $('#hf-q').value = c.dataset.q; S.dz.tab === 'all' ? loadAll(false) : hfSearch(); } };
+$('#hf-go').onclick = () => (S.dz.tab === 'all' ? loadAll(false) : hfSearch());
+$('#hf-q').onkeydown = (e) => { if (e.key === 'Enter' && S.dz.tab === 'all') return loadAll(false); if (e.key === 'Enter') { S.dz.tab === 'search' || !e.target.value.trim() ? hfSearch() : (S.dz.tab === 'catalog' ? hfSearch() : renderDz()); } };
+$('#hf-q').oninput = () => { if (S.dz.tab !== 'search' && S.dz.tab !== 'all') renderDz(); };
+$('#hf-sort').onchange = () => (S.dz.tab === 'all' ? loadAll(false) : hfSearch());
 
 $('#hf-results').onclick = async (e) => {
   const it = e.target.closest('[data-repo],[data-local]'); if (!it) return;
@@ -752,7 +790,7 @@ $('#hf-results').onclick = async (e) => {
   const d = $('#hf-detail');
   if (it.dataset.local) return showLocalDetail(it.dataset.local);
   const repo = it.dataset.repo;
-  const cat = CATALOG.find((m) => m.repo === repo); const sr = S.dz.results.find((m) => m.id === repo);
+  const cat = CATALOG.find((m) => m.repo === repo); const sr = S.dz.results.find((m) => m.id === repo) || S.dz.all.find((m) => m.id === repo);
   let caps = (cat && cat.caps) || (sr && sr.caps) || guessCaps(repo);
   d.innerHTML = `<h2>${esc(repo)}</h2><div class="muted">Loading files…</div>`;
   try {
@@ -763,7 +801,7 @@ $('#hf-results').onclick = async (e) => {
     const ram = S.sys.ramGB; const vram = (S.gpu && S.gpu.gpus && S.gpu.gpus[0] && S.gpu.gpus[0].vramGB) || 0;
     const local = new Set(S.models.map((m) => m.name.toLowerCase()));
     const shown = files.filter((f) => !/-0000[2-9]-of-|-000[1-9]\d-of-/i.test(f.path));
-    d.innerHTML = `<h2>${esc(repo)}</h2><div style="margin:6px 0 10px">${capBadges(caps)}</div>${cat ? `<p>${esc(cat.desc)}</p>` : ''}
+    d.innerHTML = `<h2>${esc(repo)}</h2><div style="margin:6px 0 10px">${capBadges(caps)}</div>${cat ? `<p>${esc(cat.desc)}</p>` : ''}${kindOf(sr && sr.pipeline, repo) ? `<p class="muted small">This is a${kindOf(sr && sr.pipeline, repo) === 'image' ? 'n image' : kindOf(sr && sr.pipeline, repo) === 'voice' ? ' voice' : ' music'} model: it downloads into <code>models\\${kindOf(sr && sr.pipeline, repo)}</code>. Use it from 🎨 Create → Setup → Browse….</p>` : ''}
       <div class="row gap"><button data-open="https://huggingface.co/${esc(repo)}">Open on Hugging Face ↗</button></div>
       <table class="table"><thead><tr><th>File (quantization)</th><th>Size</th><th>Fits your PC?</th><th></th></tr></thead><tbody>
       ${shown.map((f) => {
@@ -774,10 +812,11 @@ $('#hf-results').onclick = async (e) => {
         if (/mmproj/i.test(f.path)) fit = ['good', '👁 vision add-on'];
         const have = local.has(baseName(f.path).toLowerCase());
         return `<tr><td>${esc(f.path)}${parts.length > 1 ? ` <span class="muted">(${parts.length} parts)</span>` : ''}</td><td>${size ? fmtSize(size) : '?'}</td><td><span class="fit ${fit[0]}">${fit[1]}</span></td>
-          <td>${have ? '<span class="cap have">✓ Downloaded</span>' : `<button class="primary" data-dl='${esc(JSON.stringify(parts.length ? parts.map((p) => p.path) : [f.path]))}'>⬇ Download</button>`}</td></tr>`;
+          <td>${have ? '<span class="cap have">✓ Downloaded</span>' : `<button class="primary dl-btn" data-repo="${esc(repo)}" data-dl='${esc(JSON.stringify(parts.length ? parts.map((p) => p.path) : [f.path]))}'>⬇ Download</button>`}</td></tr>`;
       }).join('')}</tbody></table>
       <p class="muted small">Tip: <b>Q4_K_M</b> is the best size/quality balance; Q5/Q6/Q8 are better but bigger. ${mmprojs.length ? '👁 The vision add-on (mmproj) is downloaded automatically with the model.' : ''} Your PC: ${ram.toFixed(0)} GB RAM${vram ? `, ${vram.toFixed(0)} GB VRAM` : ''}.</p>
       ${readme ? `<h3>Model card</h3><div class="readme">${esc(readme.replace(/^---[\s\S]*?---/, '').trim())}</div>` : ''}`;
+    updateDlButtons();
     d.onclick = async (ev) => {
       const b = ev.target.closest('[data-dl]'); const o = ev.target.closest('[data-open]');
       if (o) api.invoke('shell:open', o.dataset.open);
@@ -785,10 +824,13 @@ $('#hf-results').onclick = async (e) => {
       const list = JSON.parse(b.dataset.dl);
       if (mmprojs.length && !list.some((p) => /mmproj/i.test(p))) {
         const mm = mmprojs.find((m) => /f16/i.test(m.path)) || mmprojs.find((m) => /q8/i.test(m.path)) || mmprojs[0];
-        if (!local.has(baseName(mm.path).toLowerCase())) list.push(mm.path);
+        const st = S.downloads[`${repo}/${mm.path}`];
+        if (!local.has(baseName(mm.path).toLowerCase()) && !(st && st.state !== 'error')) list.push(mm.path);
       }
-      for (const p of list) { const id = await api.invoke('hf:download', repo, p); S.downloads[id] = { state: 'starting', done: 0, total: 0 }; }
-      b.disabled = true; b.textContent = 'Downloading…'; renderDownloads(); toast('Download started');
+      const kind = kindOf(sr && sr.pipeline, repo);
+      if (b.dataset.retryall) { for (const p of list) { const st = S.downloads[`${repo}/${p}`]; if (st && ['error', 'cancelled'].includes(st.state)) await api.invoke('dl:retry', `${repo}/${p}`).catch(() => api.invoke('hf:download', repo, p, { ...(files.find((f) => f.path === p) || {}), kind })); } return; }
+      for (const p of list) { const f = files.find((x) => x.path === p) || {}; const id = await api.invoke('hf:download', repo, p, { size: f.size, sha256: f.sha256, kind }); S.downloads[id] = { state: 'starting', done: 0, total: f.size || 0 }; }
+      renderDownloads(); toast(kind ? `Download started — saved for 🎨 Create (${kind})` : 'Download started');
     };
   } catch (err) {
     d.innerHTML = `<h2>${esc(repo)}</h2><div class="err">${esc(cleanErr(err))}</div><p><button class="primary" id="dz-fallback">Search Hugging Face for “${esc(repo.split('/')[1].replace(/-?gguf$/i, ''))}”</button></p>`;
@@ -805,29 +847,90 @@ async function showLocalDetail(p) {
   $('#ld-load').onclick = async () => { await setSetting({ active: { kind: 'gguf', id: p } }); await refreshModels(); show('chat'); loadModel(p); };
   $('#ld-show').onclick = () => api.invoke('shell:reveal', p);
 }
-function renderDownloads() {
-  const ids = Object.keys(S.downloads);
-  $('#dl-list').innerHTML = ids.length ? ids.map((id) => {
-    const d = S.downloads[id]; const pct = d.total ? (d.done / d.total * 100) : 0;
-    return `<div class="dl"><div class="name">${esc(baseName(id))}</div><div class="bar"><div style="width:${pct.toFixed(1)}%"></div></div>
-      <div class="row gap"><span class="muted">${d.state === 'downloading' ? `${pct.toFixed(1)}% · ${fmtSize(d.done)} / ${fmtSize(d.total)} · ${fmtSize(d.speed || 0)}/s` : esc(d.state + (d.error ? ': ' + d.error : ''))}</span><div class="spacer"></div>
-      ${d.state === 'downloading' || d.state === 'starting' ? `<button class="small ghost" data-cancel="${esc(id)}">Cancel</button>` : `<button class="small ghost" data-clear="${esc(id)}">✕</button>`}</div></div>`;
-  }).join('') : '<div class="muted small">No downloads yet.</div>';
-  const active = ids.filter((i) => ['downloading', 'starting'].includes(S.downloads[i].state)).length;
-  $('#dl-badge').textContent = active; $('#dl-badge').classList.toggle('hidden', !active);
+const fmtEta = (s) => !s || !isFinite(s) ? '' : s < 60 ? `${Math.ceil(s)}s left` : s < 3600 ? `${Math.floor(s / 60)}m ${Math.round(s % 60)}s left` : `${Math.floor(s / 3600)}h ${Math.round((s % 3600) / 60)}m left`;
+const DL_ACTIVE = ['starting', 'downloading', 'retrying', 'verifying'];
+function dlLine(d) {
+  const pct = d.total ? Math.min(100, d.done / d.total * 100) : 0;
+  switch (d.state) {
+    case 'downloading': return `${pct.toFixed(1)}% · ${fmtSize(d.done)} / ${d.total ? fmtSize(d.total) : '?'} · ${fmtSize(d.speed || 0)}/s${d.eta ? ' · ' + fmtEta(d.eta) : ''}${d.attempt > 1 ? ` · try ${d.attempt}` : ''}`;
+    case 'verifying': return `🔒 Checking the file is complete and undamaged… ${pct.toFixed(0)}%`;
+    case 'retrying': return `⟳ Connection problem (${d.error}) — resuming in ${d.wait}s (try ${d.attempt + 1}/10)`;
+    case 'starting': return 'Starting…';
+    case 'done': return `✓ Complete${d.verified ? ' · checksum verified' : ''} · ${fmtSize(d.total || d.done || 0)}`;
+    case 'cancelled': return `⏸ ${d.error || 'Paused'}`;
+    case 'error': return `⚠ ${d.error}`;
+    default: return d.state || '';
+  }
 }
+function renderDownloads() {
+  const ids = Object.keys(S.downloads).filter((i) => !i.startsWith('engine:'));
+  const el = $('#dl-list');
+  if (el) el.innerHTML = ids.length ? ids.map((id) => {
+    const d = S.downloads[id]; const pct = d.state === 'done' ? 100 : d.total ? Math.min(100, d.done / d.total * 100) : 0;
+    const active = DL_ACTIVE.includes(d.state);
+    return `<div class="dl ${d.state}"><div class="name" title="${esc(id)}">${esc(baseName(id))}</div><div class="bar ${d.state === 'verifying' ? 'verify' : ''}"><div style="width:${pct.toFixed(1)}%"></div></div>
+      <div class="row gap"><span class="muted">${esc(dlLine(d))}</span><div class="spacer"></div>
+      ${active ? `<button class="small ghost" data-cancel="${esc(id)}">Pause</button>` : ''}
+      ${['error', 'cancelled'].includes(d.state) ? `<button class="small" data-retry="${esc(id)}">${d.state === 'cancelled' ? 'Resume' : 'Retry'}</button>` : ''}
+      ${d.state === 'done' && d.dest ? `<button class="small ghost" data-revealdl="${esc(d.dest)}">Show</button>` : ''}
+      ${!active ? `<button class="small ghost" data-clear="${esc(id)}" title="Remove from list">✕</button>` : ''}</div></div>`;
+  }).join('') : '<div class="muted small">No downloads yet.</div>';
+  const act = ids.filter((i) => DL_ACTIVE.includes(S.downloads[i].state));
+  $('#dl-badge').textContent = act.length; $('#dl-badge').classList.toggle('hidden', !act.length);
+  const cd = $('#dl-clear-done'); if (cd) cd.classList.toggle('hidden', !ids.some((i) => !DL_ACTIVE.includes(S.downloads[i].state)));
+  // overall progress pill in the top bar (visible on every page)
+  const tot = act.reduce((a, i) => a + (S.downloads[i].total || 0), 0), dn = act.reduce((a, i) => a + Math.min(S.downloads[i].done || 0, S.downloads[i].total || 0), 0);
+  const sp = act.reduce((a, i) => a + (S.downloads[i].state === 'downloading' ? S.downloads[i].speed || 0 : 0), 0);
+  $('#dl-pill').classList.toggle('hidden', !act.length);
+  if (act.length) {
+    $('#dl-pill-text').textContent = `⬇ ${act.length} · ${tot ? (dn / tot * 100).toFixed(0) + '%' : '…'}${sp ? ' · ' + fmtSize(sp) + '/s' : ''}`;
+    $('#dl-pill-bar').style.width = (tot ? dn / tot * 100 : 0).toFixed(1) + '%';
+  }
+  updateDlButtons();
+}
+// live progress on the Download buttons in the model detail view
+function updateDlButtons() {
+  $$('#hf-detail [data-dl]').forEach((b) => {
+    const files = JSON.parse(b.dataset.dl); const repo = b.dataset.repo;
+    const ds = files.map((f) => S.downloads[`${repo}/${f}`]).filter(Boolean);
+    if (!ds.length) return;
+    if (ds.length === files.length && ds.every((d) => d.state === 'done')) { b.outerHTML = '<span class="cap have">✓ Downloaded</span>'; return; }
+    const bad = ds.find((d) => ['error', 'cancelled'].includes(d.state));
+    if (bad) { b.disabled = false; b.innerHTML = bad.state === 'cancelled' ? '⏸ Resume' : '⟳ Retry'; b.dataset.retryall = '1'; return; }
+    const tot = ds.reduce((a, d) => a + (d.total || 0), 0), dn = ds.reduce((a, d) => a + (d.state === 'done' ? d.total || 0 : Math.min(d.done || 0, d.total || 0)), 0);
+    b.disabled = true; b.removeAttribute('data-retryall');
+    b.innerHTML = `<span class="btn-bar" style="width:${tot ? (dn / tot * 100).toFixed(1) : 0}%"></span><span style="position:relative">${ds.some((d) => d.state === 'verifying') ? '🔒 Verifying' : ds.some((d) => d.state === 'retrying') ? '⟳ Reconnecting' : '⬇ ' + (tot ? (dn / tot * 100).toFixed(0) + '%' : '…')}</span>`;
+  });
+}
+function dropDownload(id) { S.downloads = Object.fromEntries(Object.entries(S.downloads).filter(([k]) => k !== id)); }
 $('#dl-list').onclick = (e) => {
-  const c = e.target.closest('[data-cancel]'); const x = e.target.closest('[data-clear]');
+  const c = e.target.closest('[data-cancel]'); const x = e.target.closest('[data-clear]'); const r = e.target.closest('[data-retry]'); const v = e.target.closest('[data-revealdl]');
   if (c) api.invoke('dl:cancel', c.dataset.cancel);
-  if (x) { delete S.downloads[x.dataset.clear]; renderDownloads(); }
+  if (r) api.invoke('dl:retry', r.dataset.retry).catch((err) => toast(cleanErr(err), 'err'));
+  if (v) api.invoke('shell:reveal', v.dataset.revealdl);
+  if (x) { dropDownload(x.dataset.clear); renderDownloads(); }
 };
+$('#dl-clear-done').onclick = () => { S.downloads = Object.fromEntries(Object.entries(S.downloads).filter(([, d]) => DL_ACTIVE.includes(d.state))); renderDownloads(); };
+$('#dl-pill').onclick = () => show('discover');
+let dlRenderT = 0;
 api.on('dl-progress', (d) => {
-  if (d.id.startsWith('engine:')) { const el = $('#engine-progress') || $('#welcome-progress'); if (el) el.textContent = d.state === 'downloading' ? `Downloading engine… ${(d.done / (d.total || 1) * 100).toFixed(0)}% (${fmtSize(d.done)})` : d.state; return; }
-  S.downloads[d.id] = { ...(S.downloads[d.id] || {}), ...d };
-  if (d.state === 'done') { toast('Downloaded ' + baseName(d.id) + ' ✓', 'ok'); refreshModels(); }
+  if (d.id.startsWith('engine:')) {
+    const el = $('#engine-progress') || $('#welcome-progress');
+    if (el) {
+      const pct = d.total ? Math.min(100, d.done / d.total * 100) : 0;
+      el.innerHTML = `<div class="bar"><div style="width:${d.state === 'done' ? 100 : pct.toFixed(1)}%"></div></div><span>${esc(d.state === 'downloading' ? `Downloading ${baseName(d.id.slice(7))} — ` + dlLine(d) : d.state === 'done' ? 'Downloaded ✓ — extracting…' : dlLine(d))}</span>`;
+    }
+    return;
+  }
+  const prev = S.downloads[d.id] || {};
+  S.downloads[d.id] = { ...prev, ...d };
+  if (d.state === 'done' && prev.state !== 'done') { toast('Downloaded ' + baseName(d.id) + ' ✓' + (d.verified ? ' (verified)' : ''), 'ok'); refreshModels(); }
   if (d.state === 'error') toast('Download failed: ' + d.error, 'err');
+  // throttle repaints while bytes stream in
+  if (d.state === 'downloading' || d.state === 'verifying') { const now = Date.now(); if (now - dlRenderT < 250) return; dlRenderT = now; }
   renderDownloads();
 });
+api.invoke('dl:active').then((ids) => { for (const id of ids) S.downloads[id] = S.downloads[id] || { state: 'downloading', done: 0, total: 0 }; renderDownloads(); }).catch(() => {});
 
 // ---------------------------------------------------------------- MY MODELS
 async function renderModelsPage() {
@@ -1088,9 +1191,9 @@ async function renderCreate() {
   const imgReady = s.sdPath && (im.diffusion || im.model); const voiceReady = s.ttsPath && v.talker && v.codec;
   const rec = S.gpu && S.gpu.gpus.some((g) => g.vendor === 'nvidia') ? 'cuda12' : S.gpu && S.gpu.gpus.some((g) => g.vendor === 'amd') ? 'vulkan' : 'vulkan';
   const engBtns = [['cuda12', 'NVIDIA CUDA'], ['vulkan', 'Vulkan (any GPU)'], ['rocm', 'AMD ROCm'], ['cpu', 'CPU only']].map(([k, l]) => `<button class="small ${k === rec ? 'primary' : ''}" data-sd="${k}">Install ${l}</button>`).join('');
-  $('#create-page').innerHTML = `<h2>🎨 Create</h2><p class="muted">Make images with <b>Ideogram 4.6 Dev</b>, speech with the <b>Qwen3 voice</b> and songs/soundtracks with <b>ACE-Step 1.5</b> — fully offline on your PC. The AI can use these too (🎨 Media in Chat, and automatically in Code for game art and voice lines).</p>
-  <div class="tabs" style="max-width:480px;margin-bottom:14px"><button data-ctab="image" class="${S.create.tab === 'image' ? 'active' : ''}">🖼 Image</button><button data-ctab="voice" class="${S.create.tab === 'voice' ? 'active' : ''}">🗣 Voice</button><button data-ctab="music" class="${S.create.tab === 'music' ? 'active' : ''}">🎵 Music</button></div>
-  ${S.create.tab === 'music' ? musicHtml(s) : S.create.tab === 'image' ? `
+  $('#create-page').innerHTML = `<h2>🎨 Create</h2><p class="muted">Make images with <b>Ideogram 4.6 Dev</b>, speech with the <b>Qwen3 voice</b>, songs/soundtracks with <b>ACE-Step 1.5</b> and game sound effects — fully offline on your PC. The AI can use these too (🎨 Media in Chat, and automatically in Code for game art and voice lines).</p>
+  <div class="tabs" style="max-width:600px;margin-bottom:14px"><button data-ctab="image" class="${S.create.tab === 'image' ? 'active' : ''}">🖼 Image</button><button data-ctab="voice" class="${S.create.tab === 'voice' ? 'active' : ''}">🗣 Voice</button><button data-ctab="music" class="${S.create.tab === 'music' ? 'active' : ''}">🎵 Music</button><button data-ctab="sfx" class="${S.create.tab === 'sfx' ? 'active' : ''}">💥 SFX</button></div>
+  ${S.create.tab === 'sfx' ? sfxHtml() : S.create.tab === 'music' ? musicHtml(s) : S.create.tab === 'image' ? `
   <div class="create-grid">
     <div class="card">
       <label>Prompt (plain text or a JSON caption)</label><textarea id="ci-prompt" rows="6" placeholder="A cozy pixel-art tavern interior at night, warm candle light, detailed, game background">${esc(S.create.prompt || '')}</textarea>
@@ -1200,6 +1303,48 @@ $('#view-create').addEventListener('click', async (e) => {
   }
   if (t.dataset.vslot) { const p = await api.invoke('dialog:pickFile', 'Choose voice model file', [{ name: 'GGUF', extensions: ['gguf'] }]); if (p) { await setSetting({ voice: { ...(s.voice || {}), [t.dataset.vslot]: p, ...(t.dataset.vslot === 'talker' ? { mode: /voicedesign/i.test(p) ? 'voicedesign' : /customvoice/i.test(p) ? 'customvoice' : 'base' } : {}) } }); renderCreate(); } }
 });
+
+const SFX_ICONS = { coin: '🪙', pickup: '💎', powerup: '⭐', jump: '🦘', laser: '🔫', shoot: '💥', explosion: '💣', hit: '👊', hurt: '🤕', footstep: '👣', whoosh: '💨', door: '🚪', thunder: '⛈', magic: '✨', bounce: '🏀', blip: '💬', click: '🖱', select: '✅', error: '❌', win: '🏆', lose: '💀' };
+S.create.sfx = { type: 'coin', pitch: 1, length: 1, history: [] };
+function sfxHtml() {
+  const x = S.create.sfx;
+  return `<div class="create-grid">
+    <div class="card">
+      <p class="muted small">Instant retro / arcade sound effects for games, made right here on your PC — no model or download needed. Click a sound to hear a new variation; click again for another.</p>
+      <div class="sfx-grid">${Object.keys(SFX_ICONS).map((k) => `<button class="sfx-btn ${k === x.type ? 'on' : ''}" data-sfx="${k}"><span>${SFX_ICONS[k]}</span>${k}</button>`).join('')}</div>
+      <div class="row gap" style="margin-top:10px"><div style="flex:1"><label>Pitch <b id="sfx-pv">${x.pitch.toFixed(2)}×</b> (lower = bigger)</label><input type="range" id="sfx-pitch" min="0.4" max="2.5" step="0.05" value="${x.pitch}"></div>
+        <div style="flex:1"><label>Length <b id="sfx-lv">${x.length.toFixed(2)}×</b></label><input type="range" id="sfx-len" min="0.4" max="3" step="0.05" value="${x.length}"></div></div>
+      <div class="row gap"><button class="primary" id="sfx-again">🔁 Play again</button><button id="sfx-new">🎲 New variation</button><button id="sfx-save" ${x.last ? '' : 'disabled'}>💾 Save to project…</button><div class="spacer"></div><button class="ghost small" id="sfx-folder">📂 SFX folder</button></div>
+      <div id="sfx-status" class="muted small">${x.last ? esc(`${x.last.type} · seed ${x.last.seed} · ${x.last.seconds.toFixed(2)}s · ${x.last.path}`) : ''}</div>
+    </div>
+    <div class="card"><b>Recent sounds</b>${x.history.length ? x.history.map((h, i) => `<div class="row gap" style="padding:5px 0;border-bottom:1px solid var(--bd)"><span style="flex:1">${SFX_ICONS[h.type] || '🔊'} ${esc(h.type)} <span class="muted small">#${h.seed}</span></span><button class="small" data-sfxplay="${i}">▶ Play</button><button class="small ghost" data-reveal="${esc(h.path)}">Show</button></div>`).join('') : '<p class="muted small">Sounds you make appear here.</p>'}
+      <p class="muted small">The AI makes these too: with 🎨 Media on in Chat, or in Code/Game mode, ask e.g. “add jump, coin and game-over sounds to my game”. Realistic sounds: ask for style “ai” (uses the 🎵 Music model).</p></div>
+  </div>`;
+}
+async function makeSfx(newSeed) {
+  const x = S.create.sfx;
+  const r = await api.invoke('sfx:make', { type: x.type, pitch: x.pitch, length: x.length, seed: newSeed || !x.last || x.last.type !== x.type ? undefined : x.last.seed });
+  x.last = r; if (!x.history.some((h) => h.path === r.path)) x.history.unshift({ type: r.type, seed: r.seed, path: r.path, url: r.url }); x.history = x.history.slice(0, 12);
+  stopSpeaking(); playUrl(r.url); renderCreate();
+}
+$('#view-create').addEventListener('click', async (e) => {
+  const t = e.target.closest('[data-sfx],[data-sfxplay],#sfx-again,#sfx-new,#sfx-save,#sfx-folder'); if (!t) return;
+  const x = S.create.sfx;
+  try {
+    if (t.dataset.sfx) { const same = x.type === t.dataset.sfx; x.type = t.dataset.sfx; return makeSfx(same); }
+    if (t.dataset.sfxplay) { stopSpeaking(); return playUrl(x.history[+t.dataset.sfxplay].url); }
+    if (t.id === 'sfx-again') return x.last ? (stopSpeaking(), playUrl(x.last.url)) : makeSfx(false);
+    if (t.id === 'sfx-new') return makeSfx(true);
+    if (t.id === 'sfx-folder') return api.invoke('shell:open', (await api.invoke('media:dir')) + (S.sys.platform === 'win32' ? '\\sfx' : '/sfx'));
+    if (t.id === 'sfx-save' && x.last) { const p = await api.invoke('dialog:saveFile', 'Save sound effect', `${x.last.type}.wav`, [{ name: 'WAV audio', extensions: ['wav'] }]); if (p) { await api.invoke('fs:copy', x.last.path, p); toast('Saved ' + p, 'ok'); } }
+  } catch (err) { toast(cleanErr(err), 'err'); }
+});
+$('#view-create').addEventListener('input', (e) => {
+  const x = S.create.sfx;
+  if (e.target.id === 'sfx-pitch') { x.pitch = Number(e.target.value); $('#sfx-pv').textContent = x.pitch.toFixed(2) + '×'; }
+  if (e.target.id === 'sfx-len') { x.length = Number(e.target.value); $('#sfx-lv').textContent = x.length.toFixed(2) + '×'; }
+});
+$('#view-create').addEventListener('change', (e) => { if ((e.target.id === 'sfx-pitch' || e.target.id === 'sfx-len') && S.create.sfx.last) makeSfx(false); });
 
 const MUSIC_GENRES = ['Pop', 'Rock', 'Hip-hop', 'EDM', 'Lo-fi', 'Jazz', 'Classical / orchestral', 'Epic cinematic', '8-bit chiptune', 'Synthwave', 'Metal', 'Country', 'R&B', 'Reggae', 'Ambient', 'Folk', 'Funk', 'Cartoon / comedy', 'Video-game boss battle', 'Fantasy RPG town'];
 function musicHtml(s) {

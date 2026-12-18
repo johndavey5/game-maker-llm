@@ -29,6 +29,7 @@
       </div>
       <div id="status" class="status"><span class="dot"></span><span id="status-text">No model loaded</span></div>
       <div class="top-right">
+        <button id="dl-pill" class="dl-pill hidden" title="Downloads — click to see them"><span id="dl-pill-text"></span><span class="bar"><span id="dl-pill-bar"></span></span></button>
         <span id="stats" class="muted"></span>
         <button id="btn-panel" class="ghost" title="Toggle settings panel">⚙ Panel</button>
       </div>
@@ -150,10 +151,11 @@
     <!-- DISCOVER -->
     <section id="view-discover" class="view">
       <aside class="side wide-side">
-        <div class="tabs" id="dz-tabs"><button data-tab="catalog" class="active">⭐ Catalog</button><button data-tab="search">🔎 Search</button><button data-tab="local">💻 On this PC</button></div>
+        <div class="tabs" id="dz-tabs"><button data-tab="catalog" class="active">⭐ Catalog</button><button data-tab="all">📚 All</button><button data-tab="search">🔎 Search</button><button data-tab="local">💻 On this PC</button></div>
         <div class="row gap"><input id="hf-q" placeholder="Search all GGUF models on Hugging Face…"><button id="hf-go" class="primary">Search</button></div>
         <div class="chips" id="cap-chips"><span class="chip" data-cap="thinking">🧠 Thinking</span><span class="chip" data-cap="vision">👁 Vision</span><span class="chip" data-cap="tools">🛠 Tools</span><span class="chip" data-cap="uncensored">🔓 Uncensored</span><span class="chip" data-cap="coding">💻 Coding</span></div>
         <div class="chips" id="hf-chips"></div>
+        <select id="all-type" class="hidden" title="Model type"><option value="">All local AI models (every type)</option><option value="text-generation">💬 Chat / text</option><option value="image-text-to-text">👁 Vision (image + text)</option><option value="text-to-image">🖼 Image generation</option><option value="text-to-speech">🗣 Text to speech</option><option value="automatic-speech-recognition">🎙 Speech recognition</option><option value="text-to-audio">🎵 Music / audio</option><option value="feature-extraction">🔢 Embeddings</option></select>
         <select id="hf-sort"><option value="downloads">Most downloaded</option><option value="likes">Most liked</option><option value="lastModified">Recently updated</option><option value="trendingScore">Trending</option></select>
         <div id="hf-results" class="list"></div>
       </aside>
@@ -161,7 +163,7 @@
         <div id="hf-detail" class="page"><div class="empty"><h2>Discover models</h2><p class="muted">Browse the ⭐ Catalog of recommended local models, 🔎 search every GGUF model on Hugging Face (no account or API key needed), or see the models 💻 on this PC. Badges show which models can 🧠 think, 👁 see images, and 🛠 use tools.</p></div></div>
       </div>
       <aside class="panel">
-        <h4>Downloads</h4>
+        <div class="row gap"><h4 style="margin:0">Downloads</h4><div class="spacer"></div><button class="small ghost hidden" id="dl-clear-done">Clear finished</button></div>
         <div id="dl-list"></div>
       </aside>
     </section>

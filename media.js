@@ -8,6 +8,7 @@ const { spawn } = require('child_process');
 
 const IS_WIN = process.platform === 'win32';
 const UA = 'LocalLLMStudio/1.0';
+const HF = process.env.LLM_HF_BASE || 'https://huggingface.co'; // overridable for offline tests
 let D = null; // deps from main: { dataDir, settings(), save(patch), send, download, extractZip, findFile }
 function init(deps) { D = deps; }
 
@@ -39,7 +40,7 @@ async function installFromRelease(repo, patterns, dirName, exeNames, idPrefix) {
     const asset = rel.assets.find((a) => pat.test(a.name) && !(i === 0 && /^cudart/i.test(a.name)));
     if (!asset) { if (i === 0) throw new Error(`No matching Windows build in ${repo} release ${rel.tag_name}. Files: ${rel.assets.map((a) => a.name).join(', ')}`); continue; }
     const zip = path.join(D.dataDir, 'engine', asset.name);
-    await D.download(asset.browser_download_url, zip, idPrefix + asset.name);
+    await D.download(asset.browser_download_url, zip, idPrefix + asset.name, {}, { size: asset.size, sha256: (asset.digest || '').startsWith('sha256:') ? asset.digest : '' });
     await D.extractZip(zip, dir); await fsp.rm(zip, { force: true }); got++;
   }
   for (const n of exeNames) { const exe = await D.findFile(dir, n); if (exe) return { exe, version: rel.tag_name, got }; }
@@ -65,22 +66,23 @@ async function installVoiceEngine() {
 }
 
 // ---------------------------------------------------------------- model setup (Hugging Face)
+const hfMeta = new Map(); // repo/file -> { size, sha256 } for verified downloads
 async function hfList(repo) {
   const out = [];
   async function tree(p) {
-    const r = await fetch(`https://huggingface.co/api/models/${repo}/tree/main${p ? '/' + p : ''}`, { headers: hfHeaders() });
+    const r = await fetch(`${HF}/api/models/${repo}/tree/main${p ? '/' + p : ''}`, { headers: hfHeaders() });
     if (r.status === 401 || r.status === 403) throw new Error(`${repo} is gated: open https://huggingface.co/${repo}, accept the terms, and put your Hugging Face token in Settings.`);
     if (!r.ok) throw new Error(`Hugging Face ${repo}: HTTP ${r.status}`);
-    for (const f of await r.json()) { if (f.type === 'directory') await tree(f.path); else out.push({ path: f.path, size: (f.lfs && f.lfs.size) || f.size }); }
+    for (const f of await r.json()) { if (f.type === 'directory') await tree(f.path); else { const it = { path: f.path, size: (f.lfs && f.lfs.size) || f.size, sha256: (f.lfs && f.lfs.oid) || '' }; out.push(it); hfMeta.set(repo + '/' + f.path, it); } }
   }
   await tree('');
   return out;
 }
 async function hfGet(repo, file, sub, flatDir) {
   const dest = flatDir ? path.join(flatDir, path.basename(file)) : path.join(S().modelsDir, sub, repo.replace('/', '__'), ...file.split('/'));
-  if (exists(dest)) return dest;
-  const url = `https://huggingface.co/${repo}/resolve/main/${file.split('/').map(encodeURIComponent).join('/')}?download=true`;
-  return D.download(url, dest, `${repo}/${file}`, S().hfToken ? { Authorization: 'Bearer ' + S().hfToken } : {});
+  const url = `${HF}/${repo}/resolve/main/${file.split('/').map(encodeURIComponent).join('/')}?download=true`;
+  const m = hfMeta.get(repo + '/' + file) || {};
+  return D.download(url, dest, `${repo}/${file}`, S().hfToken ? { Authorization: 'Bearer ' + S().hfToken } : {}, { size: m.size, sha256: m.sha256 });
 }
 const pickQuant = (files, prefs) => { for (const q of prefs) { const f = files.find((x) => x.path.toUpperCase().includes(q)); if (f) return f; } return files[0]; };
 

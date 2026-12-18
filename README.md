@@ -2,18 +2,26 @@
 
 **Run AI models on your own PC, fully offline. Chat, code, make games, and create images, voices and music, with an AI that can use your computer.**
 
-### ⬇ [Download LocalLLMStudio-1.0.1-portable.exe](https://github.com/johndavey5/game-maker-llm/raw/main/release/LocalLLMStudio-1.0.1-portable.exe)
+### ⬇ [Download LocalLLMStudio-1.0.2-portable.exe](https://github.com/johndavey5/game-maker-llm/raw/main/release/LocalLLMStudio-1.0.2-portable.exe)
 
 110 MB · Windows 10/11 64-bit · no install needed (it's a portable app: just double-click it).
 The file isn't code-signed, so Windows SmartScreen may warn the first time: click **More info → Run anyway**.
 All versions: [Releases](https://github.com/johndavey5/game-maker-llm/releases).
 
-### 🆕 What's new in 1.0.1
+### 🆕 What's new in 1.0.2
+- **💥 Sound effects**: instant, offline game sounds (coin, jump, laser, explosion, hit, powerup, footstep, door, magic, win, lose and more) in a new **Create → SFX** tab, and as the `generate_sfx` tool, so the AI adds sounds to your games in Chat and Code.
+- **📸 Game snapshots**: the `game_snapshot` tool shows a picture of the game you're making, right in Chat and Code. It renders HTML5 games (and can press keys first), runs Godot / pygame games, or captures any editor or game window. Vision models also look at it to check and fix their work.
+- **Downloads you can trust**: every download resumes after a dropped connection (up to 10 tries), is checked against Hugging Face's SHA-256 checksum, and shows a progress bar with speed and time left. Pause, Resume and Retry buttons; an overall progress bar in the top bar on every page; and a live % on each Download button.
+- **📚 All models in Discover**: browse every GGUF model on Hugging Face page by page, filtered by type (chat, vision, image generation, text to speech, speech recognition, music/audio, embeddings). Image, voice and music models download into their own folders for 🎨 Create.
+
+<details><summary>1.0.1</summary>
+
 - **Fixed: "No cuda13 build found" on first launch.** The engine installer now searches the recent llama.cpp releases for one that has your build (new releases upload their files over time). If CUDA 13 isn't available it installs CUDA 12, then Vulkan, and tells you.
 - Fixed: the CUDA install could download only the CUDA DLL pack and then fail with "llama-server not found".
 - Fixed: the AMD (HIP/ROCm) engine button, after llama.cpp renamed that build.
 - Clear message when GitHub temporarily limits downloads; the image and voice engine installs use the same release search.
 - Chat now shows markdown tables properly.
+</details>
 
 <details><summary>1.0.0</summary>
 
@@ -49,7 +57,7 @@ First release: local chat (llama.cpp, CUDA/Vulkan/ROCm/CPU), Discover and My Mod
 
 ## Quick start
 
-1. **Download and run** `LocalLLMStudio-1.0.1-portable.exe`.
+1. **Download and run** `LocalLLMStudio-1.0.2-portable.exe`.
 2. **Install the AI engine.** On first launch a welcome window detects your graphics card and recommends an engine (NVIDIA → CUDA, AMD/Intel → Vulkan, no GPU → CPU). Click **Install**. This is a one-time download (about 30–600 MB) from the official llama.cpp releases on GitHub.
 3. **Get a model.** Open **Discover**, pick a model from the ⭐ Catalog (for example *Qwen3-8B* for an 8–16 GB GPU, *Qwen3-4B* for smaller PCs) and click a download. Or drag `.gguf` files you already have onto **My Models**.
 4. **Load and chat.** Pick the model in the top bar, press **Load**, and type.
@@ -113,9 +121,11 @@ After step 2 and 3, everything works **without internet**.
 ![Discover](docs/images/discover.png)
 
 - **⭐ Catalog**: hand-picked models with their size and what they're good at.
+- **📚 All**: *every* GGUF model on Hugging Face, loaded page by page as you scroll, with a model-type filter (chat, vision, image generation, text to speech, speech recognition, music/audio, embeddings).
 - **🔎 Search**: searches *every* GGUF model on Hugging Face. No account or API key; the app connects automatically when you search. Filter chips: 🧠 Thinking, 👁 Vision, 🛠 Tools, 🔓 Uncensored, 💻 Coding, plus model families.
 - **💻 On this PC**: the models you already have.
-- Open a model to see all its files (quantizations like `Q4_K_M`, `Q8_0`) with a **"Fits your PC?"** check based on your RAM and VRAM. Downloads **resume** if interrupted, show progress in the **Downloads** panel, and the vision add-on (`mmproj`) is downloaded automatically for vision models.
+- Open a model to see all its files (quantizations like `Q4_K_M`, `Q8_0`) with a **"Fits your PC?"** check based on your RAM and VRAM. The vision add-on (`mmproj`) is downloaded automatically for vision models.
+- **Downloads**: each file shows a progress bar with %, speed and time left (in the Downloads panel, on its Download button, and as an overall bar at the top of every page). Dropped connections resume automatically, and finished files are checked against Hugging Face's SHA-256 checksum, so a damaged file is never saved as a model. **Pause**, **Resume** and **Retry** at any time.
 
 ### 📦 My Models
 
@@ -146,7 +156,8 @@ How Control PC works: the AI takes a screenshot (vision models see it; others us
 
 - Open any folder: file tree, editor with line numbers, **Save**, **▶ Run**, **Preview** (HTML in a built-in window), **Open in…** (VS Code, Godot, …) and a **PowerShell terminal**.
 - The **AI Coder** on the right reads your project, writes complete files, edits, runs commands and previews, all offline with your local model. Modes: *Code* and *Game dev*.
-- It can also use other apps on the PC (Control PC) and the web (Web), and make art, sounds and music for your project.
+- It can also use other apps on the PC (Control PC) and the web (Web), and make art, voices, music and sound effects for your project.
+- Ask *"show me the game"* and it takes a **snapshot** and shows it in the conversation (saved in the project's `snapshots` folder).
 
 ### 🎮 Game Studio
 
@@ -164,6 +175,7 @@ All three run **offline on your GPU** once set up. Open the **⚙ Setup** sectio
 | 🖼 Image | **Ideogram 4.6 Dev** (GGUF) + Qwen3-VL-8B text encoder + FLUX.2 VAE | stable-diffusion.cpp | PNG images, any size; edit/restyle with reference images; gallery |
 | 🗣 Voice | **Qwen3-TTS** 0.6B / 1.7B | qwentts.cpp | WAV speech, 9 named voices (serena, vivian, uncle_fu, ryan, aiden, ono_anna, sohee, eric, dylan) or *VoiceDesign* (describe any voice), 10 languages |
 | 🎵 Music | **ACE-Step 1.5** (LM 0.6B / 1.7B / 4B + DiT turbo) | acestep.cpp | MP3/WAV songs in any genre, with AI-written or your lyrics, or instrumental; length, BPM, seed |
+| 💥 SFX | built-in synthesizer (no model) | built in | instant WAV game sounds: 21 types, pitch and length sliders, endless variations |
 
 ![Create image](docs/images/create-image.png)
 ![Create voice](docs/images/create-voice.png)
@@ -189,6 +201,8 @@ The model then works step by step with these tools:
 | `generate_image` | draws characters, backgrounds, sprites, storyboards (keeps a consistent style; can use earlier images as references) |
 | `generate_speech` | records every line of dialogue / narration, a different voice per character |
 | `generate_music` | composes the soundtrack (instrumental or a sung theme song) |
+| `generate_sfx` | makes game sound effects instantly (jump, coin, laser, explosion, …) and saves them into the project |
+| `game_snapshot` | shows you a picture of the game while it's being made (HTML5, Godot, pygame, or any editor/game window) |
 | `make_video` | puts the scenes together (each image + its voice line), mixes the music underneath and saves an **MP4** |
 | `send_assets_to_engine` | copies the files into your project: **Unreal** → `Content/AI_Assets` plus a Python import script, **Unity** → `Assets/AI_Assets` (auto-import), **Godot** → `res://ai_assets` (auto-import), **Blender** → `ai_assets` next to the .blend |
 | `run_engine_script` | runs **Unreal Python** (UnrealEditor-Cmd), **Blender Python** (background) or **Godot GDScript** (headless) to import assets, build scenes, render, etc. |

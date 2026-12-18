@@ -189,3 +189,20 @@ body.nopanel .panel:not(.agent){display:none}
 .md-table{border-collapse:collapse;margin:8px 0;font-size:13.5px}
 .md-table th,.md-table td{border:1px solid var(--bd);padding:6px 10px;text-align:left;vertical-align:top}
 .md-table th{background:rgba(255,255,255,.04);font-weight:600}
+
+.dl-pill{display:flex;flex-direction:column;gap:3px;align-items:stretch;min-width:150px;padding:4px 10px;font-size:12px;background:var(--bg3);border:1px solid var(--bd);border-radius:8px;color:var(--tx);cursor:pointer}
+.dl-pill .bar{display:block;height:4px;margin:0;background:var(--bg)}
+.dl-pill .bar span{display:block;height:100%;background:var(--ac);width:0;transition:width .3s}
+.dl.done .bar div{background:var(--ok)} .dl.error .bar div{background:var(--err)} .dl.cancelled .bar div{background:var(--warn)}
+.bar.verify div{background:var(--ok);opacity:.8}
+.bar div{transition:width .3s}
+.dl-btn{position:relative;overflow:hidden;min-width:110px}
+.dl-btn .btn-bar{position:absolute;left:0;top:0;bottom:0;background:rgba(255,255,255,.22);transition:width .3s}
+#all-type{width:100%;margin-bottom:6px}
+.dl-btn:disabled{opacity:1;cursor:default;background:var(--bg3);color:var(--tx);border:1px solid var(--ac)}
+.dl-btn .btn-bar{background:var(--ac);opacity:.55}
+
+.sfx-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(92px,1fr));gap:8px}
+.sfx-btn{display:flex;flex-direction:column;align-items:center;gap:2px;padding:10px 4px;font-size:12px;text-transform:capitalize}
+.sfx-btn span{font-size:22px}
+.sfx-btn.on{border-color:var(--ac);background:rgba(124,92,255,.15)}
