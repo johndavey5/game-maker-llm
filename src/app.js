@@ -96,11 +96,16 @@ function inline(s) {
     .replace(/\[([^\]]+)\]\((https?:[^)\s]+)\)/g, '<a href="$2" target="_blank">$1</a>');
 }
 function blocks(text) {
-  const lines = text.split('\n'); let html = ''; let list = null; let para = [];
+  const lines = text.split('\n'); let html = ''; let list = null; let para = []; let table = null;
+  const cells = (l) => l.trim().replace(/^\|/, '').replace(/\|$/, '').split('|').map((c) => c.trim());
+  const flushT = () => { if (table) { html += `<table class="md-table"><thead><tr>${table.head.map((c) => `<th>${inline(c)}</th>`).join('')}</tr></thead><tbody>${table.rows.map((r) => `<tr>${table.head.map((_, i) => `<td>${inline(r[i] || '')}</td>`).join('')}</tr>`).join('')}</tbody></table>`; table = null; } };
   const flushP = () => { if (para.length) { html += `<p>${para.map(inline).join('<br>')}</p>`; para = []; } };
   const flushL = () => { if (list) { html += `<${list.t}>${list.items.map((i) => `<li>${inline(i)}</li>`).join('')}</${list.t}>`; list = null; } };
-  for (const l of lines) {
-    let m;
+  for (let k = 0; k < lines.length; k++) {
+    const l = lines[k]; let m;
+    if (table && /^\s*\|.*\|\s*$/.test(l)) { table.rows.push(cells(l)); continue; }
+    flushT();
+    if (/^\s*\|.*\|\s*$/.test(l) && /^\s*\|?\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)*\|?\s*$/.test(lines[k + 1] || '')) { flushP(); flushL(); table = { head: cells(l), rows: [] }; k++; continue; }
     if ((m = l.match(/^(#{1,6})\s+(.*)/))) { flushP(); flushL(); const n = Math.min(m[1].length + 1, 6); html += `<h${n}>${inline(m[2])}</h${n}>`; }
     else if ((m = l.match(/^\s*([-*+]|\d+[.)])\s+(.*)/))) { flushP(); const t = /\d/.test(m[1]) ? 'ol' : 'ul'; if (!list || list.t !== t) { flushL(); list = { t, items: [] }; } list.items.push(m[2]); }
     else if (/^\s*(---|\*\*\*)\s*$/.test(l)) { flushP(); flushL(); html += '<hr>'; }
@@ -108,7 +113,7 @@ function blocks(text) {
     else if (!l.trim()) { flushP(); flushL(); }
     else { flushL(); para.push(l); }
   }
-  flushP(); flushL();
+  flushP(); flushL(); flushT();
   return html;
 }
 function md(src) {

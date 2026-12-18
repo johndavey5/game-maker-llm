@@ -1,33 +1,243 @@
 # Local LLM Studio (Windows)
 
-**⬇ [Download LocalLLMStudio-1.0.0-portable.exe](https://github.com/johndavey5/game-maker-llm/raw/main/release/LocalLLMStudio-1.0.0-portable.exe)** (110 MB, Windows 64-bit, no install needed). The file isn't code-signed, so Windows SmartScreen may warn the first time: click **More info → Run anyway**.
+**Run AI models on your own PC, fully offline. Chat, code, make games, and create images, voices and music, with an AI that can use your computer.**
 
-A desktop app for running AI models **locally and offline** on Windows, with full PC control, offline vibe coding and game making.
+### ⬇ [Download LocalLLMStudio-1.0.0-portable.exe](https://github.com/johndavey5/game-maker-llm/raw/main/release/LocalLLMStudio-1.0.0-portable.exe)
 
-## Features
-- **Chat** with local GGUF models (llama.cpp engine), Ollama models, or any OpenAI-compatible online API. Streaming, 🧠 thinking blocks, markdown and code blocks, chat history, file and image attachments, editable system prompt (defaults to an unfiltered prompt), temperature / top-p / max tokens.
-- **GPU offload + CUDA**: one-click engine install for NVIDIA CUDA 12 / 13, Vulkan (NVIDIA/AMD/Intel), AMD HIP or CPU. Your GPU is detected and the right engine is recommended. A GPU offload slider sets how many layers go to the GPU, and you can set the context length and CPU threads.
-- **Discover**: a ⭐ catalog of recommended local models, 🔎 search of every GGUF model on Hugging Face (no account or API key), and 💻 the models on this PC. Every model is tagged 🧠 Thinking / 👁 Vision / 🛠 Tools / 🔓 Uncensored / 💻 Coding. A "Fits your PC?" check uses your RAM and VRAM. Downloads resume, and the vision add-on (mmproj) downloads automatically.
-- **My Models**: drag and drop `.gguf` files, import files or folders, or find `.gguf` files in Downloads, Desktop or Documents and move them into the models folder. Capabilities are read from each model file's own metadata.
-- **PC tools**: search files across drives, list and open installed apps, open files, folders and websites, read and write files, run PowerShell, get system info.
-- **🖱 Control PC**: the AI can operate any app like a person. It can take screenshots (vision models), list and focus windows, read an app's buttons and fields (Windows UI Automation, works without vision), click controls, set text, type, press key combos, and click, drag and scroll the mouse.
-- **🌐 Web**: web search (DuckDuckGo) and page fetching. No API keys needed.
-- **Code (offline vibe coding)**: a project file tree, an editor, a terminal, Run / Preview, and an AI coder that writes complete files, runs commands, previews HTML and can also use other apps on the PC.
-- **Game Studio**: detects Godot, Unity, Unreal, Blender, GameMaker, RPG Maker, Aseprite, Krita and more. Creates HTML5 / Godot 4 / pygame projects, lets the AI build the game, and opens the project in your engine.
-- **🧩 Skills**: upload skill files (`SKILL.md`, `.md`, `.txt`, `.zip`, `.skill`, or a whole skill folder) with the 🧩 Skills button or by drag and drop, or write your own. Type **/** in any message box to pick a skill; it stays active for that conversation (remove it with ✕). With tools on, the AI can also load a matching skill by itself. Uploading a skill with the same name updates it.
-- **🎨 Create (offline media)**: images with **Ideogram 4.6 Dev** (stable-diffusion.cpp, GGUF), speech with the **Qwen3-TTS** voice (qwentts.cpp; 9 named voices or describe any voice), and songs or soundtracks in any genre, with sung lyrics or instrumental, with **ACE-Step 1.5** (acestep.cpp). Each has one-click engine and model setup, and the 🔊 button reads any chat reply aloud.
-- **AI-made cartoons and game assets**: with 🎨 Media on (Chat) or in Code / Game mode, the main model calls `generate_image`, `generate_speech` and `generate_music` itself. `make_video` turns scenes (image + voice line) plus background music into an MP4 cartoon, trailer or cutscene (ffmpeg). `send_assets_to_engine` puts the files into an **Unreal** (Content/AI_Assets + a Python import script), **Unity** (Assets/AI_Assets), **Godot** (res://ai_assets) or **Blender** project. `run_engine_script` runs Unreal / Blender Python or Godot GDScript, and screen control can drive any other editor.
-- Asks for approval before risky actions (running commands, deleting, writing outside projects). Auto-approve is available in Settings.
+110 MB · Windows 10/11 64-bit · no install needed (it's a portable app: just double-click it).
+The file isn't code-signed, so Windows SmartScreen may warn the first time: click **More info → Run anyway**.
+All versions: [Releases](https://github.com/johndavey5/game-maker-llm/releases).
 
-## Use
-1. Download and run `LocalLLMStudio-1.0.0-portable.exe` (no install needed).
-2. On first launch, click **Install** for the recommended engine. This is a one-time download from GitHub; after that everything works offline.
-3. Go to **Discover** and download a model, or import `.gguf` files you already have in **My Models**.
-4. Pick the model at the top, press **Load**, and chat.
+![Chat with a local model](docs/images/chat.png)
 
-Media setup: open **🎨 Create → Image / Voice / Music → Setup**, install the engine and download the model (one time). Engines come from GitHub releases and the acestep.cpp author's Windows build page; models come from Hugging Face.
+---
 
-Models are stored in `%USERPROFILE%\LocalLLMStudio\models` and projects in `%USERPROFILE%\LocalLLMStudio\projects` (both can be changed in Settings).
+## Contents
+- [Quick start](#quick-start)
+- [How it works](#how-it-works)
+- [Features in detail](#features-in-detail)
+  - [Chat](#-chat)
+  - [Discover: find and download models](#-discover-find-and-download-models)
+  - [My Models](#-my-models)
+  - [GPU offload and CUDA](#-gpu-offload-and-cuda)
+  - [PC tools and Control PC](#-pc-tools-and-control-pc)
+  - [Code: offline vibe coding](#-code-offline-vibe-coding)
+  - [Game Studio](#-game-studio)
+  - [Create: images, voices and music](#-create-images-voices-and-music)
+  - [Cartoons and game assets made by the AI](#-cartoons-and-game-assets-made-by-the-ai)
+  - [Skills](#-skills)
+  - [Settings](#-settings)
+- [Which model should I use?](#which-model-should-i-use)
+- [Where files are stored](#where-files-are-stored)
+- [Safety and approvals](#safety-and-approvals)
+- [Troubleshooting](#troubleshooting)
+- [Build from source](#build-from-source)
+
+---
+
+## Quick start
+
+1. **Download and run** `LocalLLMStudio-1.0.0-portable.exe`.
+2. **Install the AI engine.** On first launch a welcome window detects your graphics card and recommends an engine (NVIDIA → CUDA, AMD/Intel → Vulkan, no GPU → CPU). Click **Install**. This is a one-time download (about 30–600 MB) from the official llama.cpp releases on GitHub.
+3. **Get a model.** Open **Discover**, pick a model from the ⭐ Catalog (for example *Qwen3-8B* for an 8–16 GB GPU, *Qwen3-4B* for smaller PCs) and click a download. Or drag `.gguf` files you already have onto **My Models**.
+4. **Load and chat.** Pick the model in the top bar, press **Load**, and type.
+
+After step 2 and 3, everything works **without internet**.
+
+![Welcome screen](docs/images/welcome.png)
+
+---
+
+## How it works
+
+```
+┌─────────────────────────── Local LLM Studio (Electron app) ───────────────────────────┐
+│  Chat · Code · Create · Games · Discover · Models · Settings   (the window you see)   │
+│        │                                                                              │
+│        ▼  your message + the tools you switched on                                    │
+│  Agent loop ──► model replies, or asks to use a tool (search files, write code,       │
+│        ▲         generate_image, click a button, …) ──► the app runs it (asks you     │
+│        └──────── first if it's risky) and sends the result back to the model ─────────┘
+│                                                                                       │
+│  Local engines (run on your CPU/GPU, downloaded once, then offline):                  │
+│   • llama.cpp  (llama-server)        → chat / coding models (.gguf)                   │
+│   • stable-diffusion.cpp (sd-cli)    → images (Ideogram 4.6 Dev)                      │
+│   • qwentts.cpp (qwen-tts)           → voices (Qwen3-TTS)                             │
+│   • acestep.cpp (ace-lm, ace-synth)  → music and songs (ACE-Step 1.5)                 │
+│   • ffmpeg                           → videos (cartoons, trailers)                    │
+└───────────────────────────────────────────────────────────────────────────────────────┘
+```
+
+- **Models** are `.gguf` files. The app starts `llama-server` with your model on a free local port (`127.0.0.1` only, nothing is exposed to the network) and talks to it with the OpenAI-style chat API.
+- **Capabilities** (🧠 Thinking, 👁 Vision, 🛠 Tools) are read from each model file's own metadata and from the running engine, so badges are accurate for the files on your PC.
+- **Tools** are how the AI acts. When a tool group is on (PC tools, Control PC, Web, Media), the model may call those tools; the app runs them on your PC and returns the result, and the model keeps going until the task is done.
+- **Internet** is used only when you download something, or when 🌐 Web is on and the AI searches (DuckDuckGo, no API key or account).
+
+---
+
+## Features in detail
+
+### 💬 Chat
+
+![Chat](docs/images/chat.png)
+
+- Streaming replies with **markdown, tables and code blocks** (each code block has **Copy**, **Save to project**, and **▶ Preview** for HTML).
+- **🧠 Thinking**: reasoning models show their thoughts in a collapsible "Thinking" box.
+- **Attach** files and images (or drag them in). Images are understood by 👁 Vision models.
+- **Chat history** with search on the left; the **⚙ Panel** on the right has the system prompt (presets, default is an unfiltered assistant), temperature, top-p, max tokens, context length, **GPU offload** and CPU threads.
+- Speed is shown at the top: tokens per second, tokens generated, prompt size.
+- Switches under the message box:
+
+| Switch | What the AI can do |
+|---|---|
+| 🖥 **PC tools** | search files on any drive, list/open apps, open files and folders, read/write files, run PowerShell, system info, find game engines |
+| 🖱 **Control PC** | see the screen, click, type, press keys, drag, scroll, read app buttons (UI Automation), switch windows: it operates apps like a person |
+| 🌐 **Web** | search the internet and read pages, no API key |
+| 🎨 **Media** | make images, voices, music and videos, and send them to game engines |
+| 🔊 **Read aloud** | every reply is spoken with the Qwen voice (or click 🔊 on any reply) |
+
+### 🔎 Discover: find and download models
+
+![Discover](docs/images/discover.png)
+
+- **⭐ Catalog**: hand-picked models with their size and what they're good at.
+- **🔎 Search**: searches *every* GGUF model on Hugging Face. No account or API key; the app connects automatically when you search. Filter chips: 🧠 Thinking, 👁 Vision, 🛠 Tools, 🔓 Uncensored, 💻 Coding, plus model families.
+- **💻 On this PC**: the models you already have.
+- Open a model to see all its files (quantizations like `Q4_K_M`, `Q8_0`) with a **"Fits your PC?"** check based on your RAM and VRAM. Downloads **resume** if interrupted, show progress in the **Downloads** panel, and the vision add-on (`mmproj`) is downloaded automatically for vision models.
+
+### 📦 My Models
+
+![My Models](docs/images/models.png)
+
+- Every `.gguf` in your models folder, with capability badges and size; **Load**, **Show** in Explorer, **Delete**.
+- **Add models you downloaded elsewhere**: drag & drop files or folders, **Import model files…**, **Import a folder…**, or **Find .gguf in Downloads / Desktop / Documents** to move them into the models folder in one click.
+- Ollama models also appear if Ollama is running (optional).
+
+### ⚡ GPU offload and CUDA
+
+- Engines: **NVIDIA CUDA 12**, **CUDA 13** (newer drivers), **Vulkan** (NVIDIA / AMD / Intel), **AMD HIP/ROCm**, or **CPU only**. Your GPUs and VRAM are detected (`nvidia-smi` + Windows) and the right one is recommended.
+- The **GPU offload** slider (Chat → ⚙ Panel) sets how many model layers run on the GPU: all the way right = everything on the GPU (fastest); lower it if a big model doesn't fit in VRAM and the rest runs on the CPU.
+- Context length and CPU threads are set in the same panel and apply when you load a model.
+
+### 🖱 PC tools and Control PC
+
+With these on, you can ask things like:
+- *"Find all my .blend files and open the folder of the newest one."*
+- *"Open Paint and draw a house."*
+- *"In Godot, add a new 2D scene called Level2."*
+
+How Control PC works: the AI takes a screenshot (vision models see it; others use the UI Automation list of buttons and fields), decides where to click or what to type, and repeats until done. The app minimizes itself while the AI works so it can see your desktop, and comes back when finished.
+
+### 💻 Code: offline vibe coding
+
+![Code](docs/images/code.png)
+
+- Open any folder: file tree, editor with line numbers, **Save**, **▶ Run**, **Preview** (HTML in a built-in window), **Open in…** (VS Code, Godot, …) and a **PowerShell terminal**.
+- The **AI Coder** on the right reads your project, writes complete files, edits, runs commands and previews, all offline with your local model. Modes: *Code* and *Game dev*.
+- It can also use other apps on the PC (Control PC) and the web (Web), and make art, sounds and music for your project.
+
+### 🎮 Game Studio
+
+![Game Studio](docs/images/games.png)
+
+- Describe a game, choose **HTML5** (runs instantly, no install), **Godot 4** or **pygame**, and click **Create project & build with AI**: the app makes a starter project and the AI codes the game in the Code view.
+- Detects installed game software: Godot, Unity, Unreal Engine, Blender, GameMaker, RPG Maker, GDevelop, Construct, Defold, Aseprite, Krita, Tiled, VS Code, Visual Studio, and opens projects in them.
+
+### 🎨 Create: images, voices and music
+
+All three run **offline on your GPU** once set up. Open the **⚙ Setup** section on each tab, install the engine, and download the model (one click each).
+
+| Tab | Model | Engine | What you get |
+|---|---|---|---|
+| 🖼 Image | **Ideogram 4.6 Dev** (GGUF) + Qwen3-VL-8B text encoder + FLUX.2 VAE | stable-diffusion.cpp | PNG images, any size; edit/restyle with reference images; gallery |
+| 🗣 Voice | **Qwen3-TTS** 0.6B / 1.7B | qwentts.cpp | WAV speech, 9 named voices (serena, vivian, uncle_fu, ryan, aiden, ono_anna, sohee, eric, dylan) or *VoiceDesign* (describe any voice), 10 languages |
+| 🎵 Music | **ACE-Step 1.5** (LM 0.6B / 1.7B / 4B + DiT turbo) | acestep.cpp | MP3/WAV songs in any genre, with AI-written or your lyrics, or instrumental; length, BPM, seed |
+
+![Create image](docs/images/create-image.png)
+![Create voice](docs/images/create-voice.png)
+![Create music](docs/images/create-music.png)
+
+Tips:
+- Image quality is chosen for your VRAM automatically ("best for my GPU"); smaller and higher-quality options are offered. **Offload to CPU** lets 8 GB GPUs run it.
+- If a model repository is *gated* on Hugging Face, accept its terms on the website and paste your Hugging Face token in **Settings → Hugging Face**.
+- Ideogram 4.6 Dev's licence allows personal use and businesses under US$1M revenue; ACE-Step 1.5 is MIT.
+
+### 🎬 Cartoons and game assets made by the AI
+
+Turn on **🎨 Media** in Chat (or use Code / Game dev mode) and ask, for example:
+
+> *Make a 1-minute cartoon about a robot cat who learns to dance, with voices and a theme song.*
+>
+> *Make boss music and a victory jingle for my Unreal game in D:\Games\SkyRun and import them.*
+
+The model then works step by step with these tools:
+
+| Tool | What it does |
+|---|---|
+| `generate_image` | draws characters, backgrounds, sprites, storyboards (keeps a consistent style; can use earlier images as references) |
+| `generate_speech` | records every line of dialogue / narration, a different voice per character |
+| `generate_music` | composes the soundtrack (instrumental or a sung theme song) |
+| `make_video` | puts the scenes together (each image + its voice line), mixes the music underneath and saves an **MP4** |
+| `send_assets_to_engine` | copies the files into your project: **Unreal** → `Content/AI_Assets` plus a Python import script, **Unity** → `Assets/AI_Assets` (auto-import), **Godot** → `res://ai_assets` (auto-import), **Blender** → `ai_assets` next to the .blend |
+| `run_engine_script` | runs **Unreal Python** (UnrealEditor-Cmd), **Blender Python** (background) or **Godot GDScript** (headless) to import assets, build scenes, render, etc. |
+
+With **🖱 Control PC** on as well, the AI can also click through the editor itself (for example run the Unreal import script from *Tools → Execute Python Script*). Unreal can't import MP3, so the AI makes WAV files for Unreal projects. `make_video` needs ffmpeg: **Create → Music → Setup → Install ffmpeg**.
+
+### 🧩 Skills
+
+![Skills](docs/images/skills.png)
+
+- Skills are instruction packs (a `SKILL.md`, optionally with templates or example files) that teach the AI a task or style.
+- Install with the **🧩 Skills** button or drag & drop: `SKILL.md`, `.md`, `.txt`, `.zip`, `.skill`, or a whole folder. Installing a skill with the same name updates it. You can also write your own in the app.
+- Type **/** in any message box to pick one; it stays active for that conversation (remove it with ✕). With tools on, the AI can also load a matching skill by itself.
+
+### ⚙ Settings
+
+![Settings](docs/images/settings.png)
+
+- AI engine install/switch (CUDA 12/13, Vulkan, HIP, CPU, or your own `llama-server.exe`), engine port and log.
+- Folders for models and projects.
+- Optional **Ollama** and **online OpenAI-compatible APIs** (OpenAI, OpenRouter, Groq, LM Studio, KoboldCpp, …) if you want to mix local and online models.
+- Hugging Face token (only for gated models), theme, auto-approve, minimize-on-control.
+
+---
+
+## Which model should I use?
+
+| Your PC | Good starting model | Notes |
+|---|---|---|
+| No GPU / 8 GB RAM | Qwen3-4B (Q4_K_M) | runs on CPU, slower |
+| 6–8 GB VRAM | Qwen3-8B (Q4_K_M) | best all-rounder: thinking + tools |
+| 12–16 GB VRAM | Qwen3-14B, Qwen2.5-Coder-14B | stronger coding and planning |
+| 24 GB+ VRAM or 32 GB+ RAM | Qwen3-30B-A3B, Qwen3-Coder-30B-A3B | fast mixture-of-experts, great for agents |
+
+For **PC control and the creative tools**, pick a model with the 🛠 **Tools** badge. For screenshots and attached images, pick a 👁 **Vision** model.
+
+## Where files are stored
+
+| What | Default location (changeable in Settings) |
+|---|---|
+| Chat / code models | `%USERPROFILE%\LocalLLMStudio\models` |
+| Image, voice, music models | `…\models\image`, `…\models\voice`, `…\models\music` |
+| Projects (Code & Games) | `%USERPROFILE%\LocalLLMStudio\projects` |
+| Generated images / music / videos | `%USERPROFILE%\Pictures\LocalLLMStudio` (`\music`, `\video`) |
+| Engines, settings, chats, skills | `%APPDATA%\Local LLM Studio` |
+
+## Safety and approvals
+
+The AI has full access to your PC when you switch tools on, so the app asks before **risky actions**: running commands, deleting files, writing outside your projects, and engine scripts. You see exactly what will run and can **Allow** or **Deny**. Turn on **Auto-approve** in the Chat panel only if you trust the task. Nothing leaves your PC unless you use Web search, downloads, or an online API.
+
+## Troubleshooting
+
+| Problem | Fix |
+|---|---|
+| SmartScreen blocks the exe | **More info → Run anyway** (the app isn't code-signed). |
+| Model won't load / out of memory | Lower **GPU offload** or **Context length**, or use a smaller quant (Q4_K_M). Check **Settings → Engine log**. |
+| Very slow | Make sure a GPU engine (CUDA/Vulkan) is installed, not CPU only, and GPU offload is high. |
+| CUDA engine fails | Update the NVIDIA driver, or use CUDA 12 instead of 13, or Vulkan. |
+| "gated" download error | Accept the model's terms on huggingface.co and add your token in Settings. |
+| AI doesn't use tools | Use a model with the 🛠 Tools badge and switch on the tool group under the message box. |
+| Music engine download fails | Download the acestep.cpp Windows build yourself and use **Use existing ace-lm.exe…**. |
 
 ## Build from source
 ```
@@ -36,4 +246,6 @@ npm start                                  # run in development
 npx electron-builder --win portable --x64  # build the portable .exe
 npx electron-builder --win nsis --x64      # build the installer (on Windows, or Linux with 32-bit wine)
 ```
-To ship the engine inside the app, put a llama.cpp Windows build (`llama-server.exe` + DLLs) into `engine/` before building.
+To ship the chat engine inside the app, put a llama.cpp Windows build (`llama-server.exe` + DLLs) into `engine/` before building.
+
+*Screenshots show the app's interface; the chat reply in them is sample text.*

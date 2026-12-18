@@ -186,3 +186,6 @@ body.nopanel .panel:not(.agent){display:none}
 .speak-btn:hover{color:var(--tx)}
 .composer-bar{flex-wrap:wrap;row-gap:6px}
 .chip{white-space:nowrap}
+.md-table{border-collapse:collapse;margin:8px 0;font-size:13.5px}
+.md-table th,.md-table td{border:1px solid var(--bd);padding:6px 10px;text-align:left;vertical-align:top}
+.md-table th{background:rgba(255,255,255,.04);font-weight:600}
