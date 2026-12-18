@@ -171,14 +171,55 @@ function renderMsg(m, conv, idx) {
   } else return null;
   return el;
 }
-function renderConv(container, conv, emptyHtml) {
-  const atBottom = container.scrollHeight - container.scrollTop - container.clientHeight < 80;
-  container.innerHTML = '';
-  if (!conv || !conv.messages.length) { container.innerHTML = emptyHtml || ''; return; }
-  conv.messages.forEach((m, i) => { const el = renderMsg(m, conv, i); if (el) container.appendChild(el); });
-  if (atBottom || conv.busy) container.scrollTop = container.scrollHeight;
+// Chat view: follows new text only while you're at the bottom. Scroll up and it stays put
+// (with a "Jump to latest" button); only messages that changed are redrawn, so long chats stay smooth.
+function setupFollow(container) {
+  if (container._followSetup) return; container._followSetup = true; container._follow = true;
+  const wrap = document.createElement('div'); wrap.className = 'jump-wrap';
+  wrap.innerHTML = '<button class="jump-latest hidden" title="Scroll to the newest text">↓ Jump to latest</button>';
+  container.after(wrap); container._jump = wrap.firstChild;
+  const nearBottom = () => container.scrollHeight - container.scrollTop - container.clientHeight < 40;
+  const update = () => container._jump.classList.toggle('hidden', container._follow || nearBottom());
+  container._updateJump = update;
+  container.addEventListener('scroll', () => {
+    if (container._autoScrolling) { container._autoScrolling = false; return; }
+    container._follow = nearBottom(); update();
+  }, { passive: true });
+  // wheel / touch / keys up = the user wants to read: stop following straight away (even mid-stream)
+  container.addEventListener('wheel', (e) => { if (e.deltaY < 0) { container._follow = false; update(); } }, { passive: true });
+  container.addEventListener('touchmove', () => { container._follow = nearBottom(); update(); }, { passive: true });
+  container.addEventListener('mousedown', (e) => { if (e.offsetX > container.clientWidth) { container._follow = false; } }); // dragging the scrollbar
+  container._jump.onclick = () => { container._follow = true; scrollToEnd(container); update(); };
 }
-
+function scrollToEnd(container) {
+  if (container.scrollHeight - container.scrollTop - container.clientHeight < 2) return;
+  container._autoScrolling = true; container.scrollTop = container.scrollHeight;
+}
+function renderConv(container, conv, emptyHtml) {
+  setupFollow(container);
+  const key = conv ? conv.id || conv : null;
+  if (!conv || !conv.messages.length) { container.innerHTML = emptyHtml || ''; container._key = key; container._count = 0; container._follow = true; container._updateJump(); return; }
+  if (container._key !== key || !container.querySelector(':scope > .msg')) { container.innerHTML = ''; container._key = key; container._count = 0; container._follow = true; }
+  // you just sent something: follow the answer
+  if (conv.messages.length > (container._count || 0) && conv.messages.slice(container._count || 0).some((m) => m.role === 'user')) container._follow = true;
+  container._count = conv.messages.length;
+  const els = []; conv.messages.forEach((m, i) => { const el = renderMsg(m, conv, i); if (el) els.push(el); });
+  const old = [...container.children].filter((c) => c.classList.contains('msg'));
+  if (old.length !== container.children.length) { container.innerHTML = ''; old.length = 0; }
+  els.forEach((el, i) => {
+    const o = old[i];
+    if (!o) { container.appendChild(el); return; }
+    if (o.className === el.className && o.innerHTML === el.innerHTML) return; // unchanged
+    // keep <details> the user opened or closed (thinking, tool calls) as they were
+    const oD = o.querySelectorAll('details'), nD = el.querySelectorAll('details');
+    if (oD.length === nD.length) oD.forEach((d, j) => { if (d._userToggled) { nD[j].open = d.open; nD[j]._userToggled = true; } });
+    o.replaceWith(el);
+  });
+  for (let i = els.length; i < old.length; i++) old[i].remove();
+  if (container._follow) scrollToEnd(container);
+  container._updateJump();
+}
+document.addEventListener('click', (e) => { const sm = e.target.closest('summary'); if (sm && sm.parentElement.tagName === 'DETAILS') sm.parentElement._userToggled = true; }, true);
 // ---------------------------------------------------------------- agent loop
 function apiMessages(conv, system) {
   const out = system ? [{ role: 'system', content: system }] : [];
@@ -794,7 +835,7 @@ $('#hf-results').onclick = async (e) => {
   let caps = (cat && cat.caps) || (sr && sr.caps) || guessCaps(repo);
   d.innerHTML = `<h2>${esc(repo)}</h2><div class="muted">Loading files…</div>`;
   try {
-    const { files, readme } = await api.invoke('hf:files', repo);
+    const { files, readme, gated, access } = await api.invoke('hf:files', repo);
     const mmprojs = files.filter((f) => /mmproj/i.test(f.path));
     if (mmprojs.length) caps = { ...caps, vision: 1 };
     if (/<think>|reasoning/i.test(readme)) caps = { ...caps, thinking: caps.thinking || 0 };
@@ -803,6 +844,7 @@ $('#hf-results').onclick = async (e) => {
     const shown = files.filter((f) => !/-0000[2-9]-of-|-000[1-9]\d-of-/i.test(f.path));
     d.innerHTML = `<h2>${esc(repo)}</h2><div style="margin:6px 0 10px">${capBadges(caps)}</div>${cat ? `<p>${esc(cat.desc)}</p>` : ''}${kindOf(sr && sr.pipeline, repo) ? `<p class="muted small">This is a${kindOf(sr && sr.pipeline, repo) === 'image' ? 'n image' : kindOf(sr && sr.pipeline, repo) === 'voice' ? ' voice' : ' music'} model: it downloads into <code>models\\${kindOf(sr && sr.pipeline, repo)}</code>. Use it from 🎨 Create → Setup → Browse….</p>` : ''}
       <div class="row gap"><button data-open="https://huggingface.co/${esc(repo)}">Open on Hugging Face ↗</button></div>
+      ${gated ? gatedBanner(repo, access) : ''}
       <table class="table"><thead><tr><th>File (quantization)</th><th>Size</th><th>Fits your PC?</th><th></th></tr></thead><tbody>
       ${shown.map((f) => {
         const parts = files.filter((x) => /-\d{5}-of-\d{5}/.test(f.path) && x.path.replace(/-\d{5}-of-\d{5}/, '') === f.path.replace(/-\d{5}-of-\d{5}/, ''));
@@ -871,6 +913,7 @@ function renderDownloads() {
     return `<div class="dl ${d.state}"><div class="name" title="${esc(id)}">${esc(baseName(id))}</div><div class="bar ${d.state === 'verifying' ? 'verify' : ''}"><div style="width:${pct.toFixed(1)}%"></div></div>
       <div class="row gap"><span class="muted">${esc(dlLine(d))}</span><div class="spacer"></div>
       ${active ? `<button class="small ghost" data-cancel="${esc(id)}">Pause</button>` : ''}
+      ${d.state === 'error' && /permission|HTTP 40[13]/i.test(d.error || '') ? `${hfUser() ? '' : '<button class="small primary" data-hfsignin="1">🤗 Sign in</button>'}<button class="small" data-hfopen="${esc(id.split('/').slice(0, 2).join('/'))}">Accept terms</button>` : ''}
       ${['error', 'cancelled'].includes(d.state) ? `<button class="small" data-retry="${esc(id)}">${d.state === 'cancelled' ? 'Resume' : 'Retry'}</button>` : ''}
       ${d.state === 'done' && d.dest ? `<button class="small ghost" data-revealdl="${esc(d.dest)}">Show</button>` : ''}
       ${!active ? `<button class="small ghost" data-clear="${esc(id)}" title="Remove from list">✕</button>` : ''}</div></div>`;
@@ -902,6 +945,37 @@ function updateDlButtons() {
     b.innerHTML = `<span class="btn-bar" style="width:${tot ? (dn / tot * 100).toFixed(1) : 0}%"></span><span style="position:relative">${ds.some((d) => d.state === 'verifying') ? '🔒 Verifying' : ds.some((d) => d.state === 'retrying') ? '⟳ Reconnecting' : '⬇ ' + (tot ? (dn / tot * 100).toFixed(0) + '%' : '…')}</span>`;
   });
 }
+// ---- Hugging Face account (sign in on the real huggingface.co page; used for gated / permission-only files)
+const hfUser = () => S.settings && S.settings.hfUser;
+function hfAcctHtml() {
+  const u = hfUser();
+  return u ? `<div class="row gap">${u.avatar ? `<img class="hf-av" src="${esc(u.avatar)}" alt="">` : '🤗'}<div><b>${esc(u.fullname || u.name)}</b><div class="muted small">Signed in to Hugging Face${u.via === 'token' ? ' (token)' : ''}</div></div><div class="spacer"></div><button class="small ghost" data-hfsignout="1">Sign out</button></div>`
+    : `<div class="row gap"><span>🤗</span><div class="muted small">Sign in to download models that need permission</div><div class="spacer"></div><button class="small primary" data-hfsignin="1">Sign in</button></div>`;
+}
+function renderHfAcct() { ['#hf-acct', '#set-hf'].forEach((q) => { const el = $(q); if (el) el.innerHTML = hfAcctHtml(); }); renderDownloads(); }
+function gatedBanner(repo, access) {
+  if (access) return `<div class="gated ok">🔓 This model needs permission — ✓ you have access${hfUser() ? ' as <b>' + esc(hfUser().name) + '</b>' : ''}.</div>`;
+  return `<div class="gated">🔒 <b>This model needs permission.</b> ${hfUser() ? `You're signed in as <b>${esc(hfUser().name)}</b>, but haven't been given access yet: open the model page, accept the terms (or request access), then check again.` : 'Sign in to Hugging Face, accept the model’s terms on its page, then download.'}
+    <div class="row gap" style="margin-top:8px">${hfUser() ? '' : '<button class="primary small" data-hfsignin="1">🤗 Sign in to Hugging Face</button>'}<button class="small" data-hfopen="${esc(repo)}">Open page to accept terms</button><button class="small ghost" data-hfrecheck="1">⟳ Check again</button></div></div>`;
+}
+const reopenDetail = () => { const a = $('#hf-results .item.active'); if (a) a.click(); };
+async function hfSignIn() {
+  toast('Sign in on the Hugging Face page that opened…');
+  try {
+    const u = await api.invoke('hf:login');
+    S.settings.hfUser = u; renderHfAcct();
+    if (u) { toast('Signed in to Hugging Face as ' + u.name, 'ok'); reopenDetail(); } else toast('Not signed in', 'err');
+  } catch (err) { toast(cleanErr(err), 'err'); }
+}
+document.addEventListener('click', async (e) => {
+  const t = e.target.closest('[data-hfsignin],[data-hfsignout],[data-hfopen],[data-hfrecheck]'); if (!t) return;
+  e.stopPropagation();
+  if (t.dataset.hfsignin) return hfSignIn();
+  if (t.dataset.hfsignout) { await api.invoke('hf:logout'); S.settings = await api.invoke('settings:get'); S.settings.hfUser = null; renderHfAcct(); if ($('#set-hf')) renderSettings(); toast('Signed out of Hugging Face'); return; }
+  if (t.dataset.hfopen) { toast('Accept the terms on the page, then close it'); await api.invoke('hf:openRepo', t.dataset.hfopen).catch(() => {}); return reopenDetail(); }
+  if (t.dataset.hfrecheck) reopenDetail();
+}, true);
+api.on('hf-user', (u) => { if (S.settings) { S.settings.hfUser = u; renderHfAcct(); } });
 function dropDownload(id) { S.downloads = Object.fromEntries(Object.entries(S.downloads).filter(([k]) => k !== id)); }
 $('#dl-list').onclick = (e) => {
   const c = e.target.closest('[data-cancel]'); const x = e.target.closest('[data-clear]'); const r = e.target.closest('[data-retry]'); const v = e.target.closest('[data-revealdl]');
@@ -1006,7 +1080,10 @@ function renderSettings() {
     <p class="muted small">Works with OpenAI, OpenRouter, Groq, Together, LM Studio server, KoboldCpp, text-generation-webui, vLLM… anything OpenAI-compatible.</p>
     ${f('onlineUrl', 'Base URL')}${f('onlineKey', 'API key', 'password')}${f('onlineModel', 'Model name')}
   </div>
-  <div class="set-sec"><h3>🤗 Hugging Face</h3>${f('hfToken', 'Access token (only for gated models)', 'password')}</div>
+  <div class="set-sec"><h3>🤗 Hugging Face</h3>
+    <p class="muted small">Some models (Llama, Gemma, some image and voice models…) need permission: sign in with your Hugging Face account, accept the model's terms once, and the app downloads them like any other. Your password is typed on huggingface.co's own page — the app never sees it.</p>
+    <div id="set-hf" class="hf-acct"></div>
+    ${f('hfToken', 'Or paste an access token (huggingface.co → Settings → Access Tokens)', 'password')}</div>
   <div class="set-sec"><h3>🎨 App</h3>
     <div class="set-row"><span>Theme</span><select data-k="theme"><option value="dark">Dark</option><option value="light">Light</option></select></div>
     <div class="set-row"><span>Auto-approve risky tool actions (run commands, delete, write outside projects)</span><input type="checkbox" data-k="autoApprove" ${s.autoApprove ? 'checked' : ''}></div>
@@ -1015,6 +1092,7 @@ function renderSettings() {
   </div>`;
   $('[data-k=theme]').value = s.theme;
   api.invoke('engine:logs').then((l) => { const el = $('#engine-log'); if (el) el.textContent = l; });
+  renderHfAcct();
 }
 $('#settings-page').onchange = async (e) => {
   const k = e.target.dataset.k; if (!k) return;
@@ -1022,6 +1100,7 @@ $('#settings-page').onchange = async (e) => {
   await setSetting({ [k]: v });
   if (k === 'theme') document.body.classList.toggle('light', v === 'light');
   if (['onlineUrl', 'onlineKey', 'onlineModel', 'ollamaUrl', 'modelsDir'].includes(k)) refreshModels();
+  if (k === 'hfToken') api.invoke('hf:whoami').catch(() => {});
   bindPanel(); toast('Saved', 'ok');
 };
 $('#settings-page').onclick = async (e) => {
@@ -1409,7 +1488,7 @@ $('#view-create').addEventListener('click', async (e) => {
     if (S.create.mlast && $('#view-create audio')) $('#view-create audio').play().catch(() => {});
     return;
   }
-  if (t.dataset.ace) { saveMusicForm(); setupMsg('#cm-setup', 'Downloading the music engine…'); try { await api.invoke('media:installMusic', t.dataset.ace); S.settings = await api.invoke('settings:get'); toast('Music engine installed', 'ok'); renderCreate(); } catch (err) { setupMsg('#cm-setup', '⚠ ' + cleanErr(err)); } return; }
+  if (t.dataset.ace) { saveMusicForm(); setupMsg('#cm-setup', 'Downloading the music engine…'); try { const r = await api.invoke('media:installMusic', t.dataset.ace); S.settings = await api.invoke('settings:get'); toast('Music engine installed' + (r && r.note ? ' · ' + r.note : ''), 'ok'); renderCreate(); } catch (err) { setupMsg('#cm-setup', '⚠ ' + cleanErr(err)); } return; }
   if (t.id === 'cm-pickexe') { saveMusicForm(); try { if (await api.invoke('media:useMusicEngine')) { S.settings = await api.invoke('settings:get'); renderCreate(); } } catch (err) { setupMsg('#cm-setup', '⚠ ' + cleanErr(err)); } return; }
   if (t.dataset.acem) {
     saveMusicForm(); setupMsg('#cm-setup', 'Finding files on Hugging Face… downloads show in Discover → Downloads.'); $$('[data-acem]').forEach((b) => (b.disabled = true));
@@ -1468,6 +1547,7 @@ api.on('settings-changed', (s) => { S.settings = s; });
   { const vr = S.gpu && Math.max(0, ...S.gpu.gpus.map((g) => g.vramGB || 0)); if (vr) setSetting({ gpuVramGB: vr }); }
   $('#tg-speak').checked = !!S.settings.autoSpeak;
   bindPanel();
+  renderHfAcct(); if (S.settings.hfUser || S.settings.hfToken) api.invoke('hf:whoami').catch(() => {});
   if (!S.settings.enginePath) {
     const rec = (S.gpu && S.gpu.recommended) || 'vulkan';
     const g = S.gpu && S.gpu.gpus[0];

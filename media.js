@@ -15,7 +15,7 @@ function init(deps) { D = deps; }
 const S = () => D.settings();
 const mediaDir = () => S().mediaDir || path.join(os.homedir(), 'Pictures', 'LocalLLMStudio');
 const exists = (p) => { try { return !!p && fs.existsSync(p); } catch { return false; } };
-const hfHeaders = () => ({ 'User-Agent': UA, ...(S().hfToken ? { Authorization: 'Bearer ' + S().hfToken } : {}) });
+
 
 // ---------------------------------------------------------------- engines
 async function latestRelease(repo) {
@@ -70,8 +70,8 @@ const hfMeta = new Map(); // repo/file -> { size, sha256 } for verified download
 async function hfList(repo) {
   const out = [];
   async function tree(p) {
-    const r = await fetch(`${HF}/api/models/${repo}/tree/main${p ? '/' + p : ''}`, { headers: hfHeaders() });
-    if (r.status === 401 || r.status === 403) throw new Error(`${repo} is gated: open https://huggingface.co/${repo}, accept the terms, and put your Hugging Face token in Settings.`);
+    const r = await D.hfFetch(`${HF}/api/models/${repo}/tree/main${p ? '/' + p : ''}`);
+    if (r.status === 401 || r.status === 403) throw new Error(`${repo} is gated: open https://huggingface.co/${repo}, accept the terms, and sign in to Hugging Face in the app (Discover → 🤗 Sign in) or put a token in Settings.`);
     if (!r.ok) throw new Error(`Hugging Face ${repo}: HTTP ${r.status}`);
     for (const f of await r.json()) { if (f.type === 'directory') await tree(f.path); else { const it = { path: f.path, size: (f.lfs && f.lfs.size) || f.size, sha256: (f.lfs && f.lfs.oid) || '' }; out.push(it); hfMeta.set(repo + '/' + f.path, it); } }
   }
@@ -82,7 +82,7 @@ async function hfGet(repo, file, sub, flatDir) {
   const dest = flatDir ? path.join(flatDir, path.basename(file)) : path.join(S().modelsDir, sub, repo.replace('/', '__'), ...file.split('/'));
   const url = `${HF}/${repo}/resolve/main/${file.split('/').map(encodeURIComponent).join('/')}?download=true`;
   const m = hfMeta.get(repo + '/' + file) || {};
-  return D.download(url, dest, `${repo}/${file}`, S().hfToken ? { Authorization: 'Bearer ' + S().hfToken } : {}, { size: m.size, sha256: m.sha256 });
+  return D.download(url, dest, `${repo}/${file}`, {}, { size: m.size, sha256: m.sha256 });
 }
 const pickQuant = (files, prefs) => { for (const q of prefs) { const f = files.find((x) => x.path.toUpperCase().includes(q)); if (f) return f; } return files[0]; };
 
@@ -232,39 +232,106 @@ function links(html, base) {
   }
   return out;
 }
-const VARIANT_RE = { cuda: /cuda|cu1\d|nvidia/i, vulkan: /vulkan|vk/i, cpu: /cpu|avx/i, all: /all|full/i };
-async function installMusicEngine(variant = 'cuda') {
-  const dir = path.join(D.dataDir, 'engine', 'acestep');
-  const zips = [];
-  // 1) GitHub releases (if the author publishes them)
-  try {
-    const rel = await latestRelease('ServeurpersoCom/acestep.cpp');
-    for (const a of rel.assets || []) if (/win/i.test(a.name) && /\.zip$/i.test(a.name)) zips.push({ name: a.name, url: a.browser_download_url, ver: rel.tag_name });
-  } catch {}
-  // 2) the author's pre-built Windows binaries page
-  let files = [];
-  if (!zips.length) {
-    const get = async (u) => { const r = await fetch(u, { headers: { 'User-Agent': UA } }); if (!r.ok) throw new Error(`${u}: HTTP ${r.status}`); return r.text(); };
-    let base = ACE_WIN_URL, ls = links(await get(base), base);
-    const subdirs = ls.filter((u) => u.endsWith('/'));
-    if (!ls.some((u) => /\.(zip|exe)$/i.test(u)) && subdirs.length) {
-      const pick = subdirs.find((u) => VARIANT_RE[variant] && VARIANT_RE[variant].test(u)) || subdirs.find((u) => VARIANT_RE.all.test(u)) || subdirs[subdirs.length - 1];
-      base = pick; ls = links(await get(base), base);
+const VARIANT_RE = { cuda: /cuda|cu1\d|nvidia/i, vulkan: /vulkan|vk/i, cpu: /cpu|avx/i, all: /all|full|multi/i };
+const ARCHIVE_RE = /\.(zip|7z|tar\.gz|tgz)$/i;
+// crawl the author's binaries page (and its sub-folders) for Windows archives or loose exe/dll files
+async function crawlAce(base, depth = 3) {
+  const get = async (u) => { const r = await fetch(u, { headers: { 'User-Agent': UA } }); if (!r.ok) throw new Error(`${u}: HTTP ${r.status}`); return r.text(); };
+  const archives = [], loose = {}, seen = new Set();
+  async function walk(u, d) {
+    if (seen.has(u) || seen.size > 60) return; seen.add(u);
+    let ls; try { ls = links(await get(u), u); } catch (e) { if (u === base) throw e; return; }
+    const here = [];
+    for (const l of ls) {
+      if (ARCHIVE_RE.test(l)) archives.push({ name: decodeURIComponent(l.split('/').pop()), url: l, path: decodeURIComponent(l.slice(base.length)), ver: 'prebuilt' });
+      else if (/\.(exe|dll)$/i.test(l)) here.push(l);
     }
-    for (const u of ls) if (/\.zip$/i.test(u)) zips.push({ name: decodeURIComponent(u.split('/').pop()), url: u, ver: 'prebuilt' });
-    if (!zips.length) files = ls.filter((u) => /\.(exe|dll|cmd|bat)$/i.test(u));
+    if (here.some((l) => /ace-lm\.exe$/i.test(l))) loose[u] = here;
+    if (d > 0) for (const l of ls) if (l.endsWith('/') && l.length > u.length && l.startsWith(u)) await walk(l, d - 1);
   }
-  await fsp.rm(dir, { recursive: true, force: true }); await fsp.mkdir(dir, { recursive: true });
+  await walk(base, depth);
+  return { archives, loose };
+}
+// best match for the chosen GPU type; builds marked "all" load CUDA / Vulkan / CPU at runtime
+function pickAce(items, variant, key) {
+  const k = (x) => key(x);
+  const notOther = (x) => !Object.entries(VARIANT_RE).some(([v, re]) => v !== variant && v !== 'all' && re.test(k(x)) && !(VARIANT_RE[variant] || /$^/).test(k(x)));
+  return items.find((x) => VARIANT_RE[variant] && VARIANT_RE[variant].test(k(x)))
+    || items.find((x) => VARIANT_RE.all.test(k(x)))
+    || items.find(notOther)
+    || (variant === 'cpu' ? null : items.find((x) => VARIANT_RE.vulkan.test(k(x))))
+    || items[0];
+}
+// the CUDA backend needs NVIDIA's runtime DLLs (cudart / cublas); pre-built ACE-Step archives
+// often leave them out, so take them from the matching llama.cpp "cudart" package
+async function addCudaRuntime(dir, log) {
+  const files = await fsp.readdir(dir);
+  const cudaDll = files.find((f) => /^ggml-cuda.*\.dll$/i.test(f)) || files.find((f) => /^ace-lm\.exe$/i.test(f));
+  if (!cudaDll) return 'no CUDA backend in this build';
+  const bytes = (await fsp.readFile(path.join(dir, cudaDll))).toString('latin1');
+  const m = bytes.match(/cudart64_(\d\d)\.dll/i) || bytes.match(/cublas64_(\d\d)\.dll/i);
+  if (!m) return files.some((f) => /^ggml-cuda/i.test(f)) ? 'CUDA backend found' : 'no CUDA backend in this build';
+  const need = [`cudart64_${m[1]}.dll`, `cublas64_${m[1]}.dll`, `cublasLt64_${m[1]}.dll`];
+  if (need.every((n) => files.some((f) => f.toLowerCase() === n.toLowerCase()))) return `CUDA ${m[1]} runtime included`;
+  log(`Adding the NVIDIA CUDA ${m[1]} runtime…`);
+  // the CUDA chat engine (llama.cpp) already ships these DLLs: reuse them when the version matches
+  const engDir = S().enginePath ? path.dirname(S().enginePath) : '';
+  if (engDir && exists(engDir)) {
+    const have = (await fsp.readdir(engDir)).filter((f) => need.some((n) => n.toLowerCase() === f.toLowerCase()));
+    if (have.length === need.length) { for (const f of have) await fsp.copyFile(path.join(engDir, f), path.join(dir, f)); return `CUDA ${m[1]} runtime copied from the chat engine`; }
+  }
+  const found = await D.findEngineRelease([new RegExp(`^cudart-.*win-cuda-${m[1]}[.\\d]*-x64\\.zip$`, 'i')]);
+  if (!found) return `CUDA ${m[1]} runtime not found — install the NVIDIA CUDA ${m[1]} toolkit, or the music engine will use Vulkan/CPU`;
+  const a = found.assets[0]; const zip = path.join(D.dataDir, 'engine', a.name);
+  await D.download(a.browser_download_url, zip, 'engine:' + a.name, {}, { size: a.size, sha256: (a.digest || '').startsWith('sha256:') ? a.digest : '' });
+  const tmp = path.join(D.dataDir, 'engine', 'cudart-tmp'); await fsp.rm(tmp, { recursive: true, force: true });
+  await D.extractZip(zip, tmp); await fsp.rm(zip, { force: true });
+  const walk = async (d) => { for (const e of await fsp.readdir(d, { withFileTypes: true })) { const f = path.join(d, e.name); if (e.isDirectory()) await walk(f); else if (/\.dll$/i.test(e.name)) await fsp.copyFile(f, path.join(dir, e.name)); } };
+  await walk(tmp); await fsp.rm(tmp, { recursive: true, force: true });
+  return `CUDA ${m[1]} runtime added`;
+}
+async function installMusicEngine(variant = 'cuda', log = () => {}) {
+  const dir = path.join(D.dataDir, 'engine', 'acestep');
+  let zips = [], loose = {}, why = [];
+  // 1) GitHub releases (the project's CI uploads acestep-windows-x64.zip there once it makes releases)
+  try {
+    const r = await fetch('https://api.github.com/repos/ServeurpersoCom/acestep.cpp/releases?per_page=10', { headers: { 'User-Agent': UA, Accept: 'application/vnd.github+json' } });
+    if (!r.ok) throw new Error('HTTP ' + r.status);
+    for (const rel of (await r.json()).filter((x) => !x.draft)) {
+      const as = (rel.assets || []).filter((a) => /win/i.test(a.name) && ARCHIVE_RE.test(a.name));
+      if (as.length) { zips = as.map((a) => ({ name: a.name, url: a.browser_download_url, path: a.name, ver: rel.tag_name, size: a.size, digest: a.digest })); break; }
+    }
+    if (!zips.length) why.push('GitHub: no Windows files in the releases yet');
+  } catch (e) { why.push('GitHub: ' + e.message); }
+  // 2) the author's pre-built Windows binaries page (and its sub-folders)
+  if (!zips.length) {
+    log('Looking for the pre-built Windows engine…');
+    try { const c = await crawlAce(ACE_WIN_URL); zips = c.archives; loose = c.loose; if (!zips.length && !Object.keys(loose).length) why.push(`${ACE_WIN_URL}: no .zip/.7z or ace-lm.exe found`); }
+    catch (e) { why.push(e.message); }
+  }
   let version = 'prebuilt';
   if (zips.length) {
-    const z = zips.find((x) => VARIANT_RE[variant] && VARIANT_RE[variant].test(x.name)) || zips.find((x) => VARIANT_RE.all.test(x.name)) || zips[0];
+    const z = pickAce(zips, variant, (x) => x.path);
+    await fsp.rm(dir, { recursive: true, force: true }); await fsp.mkdir(dir, { recursive: true });
     const zip = path.join(D.dataDir, 'engine', z.name);
-    await D.download(z.url, zip, 'engine:' + z.name);
+    log('Downloading ' + z.name + '…');
+    await D.download(z.url, zip, 'engine:' + z.name, {}, { size: z.size, sha256: (z.digest || '').startsWith('sha256:') ? z.digest : '' });
     await D.extractZip(zip, dir); await fsp.rm(zip, { force: true }); version = `${z.name} (${z.ver})`;
-  } else if (files.length) {
-    for (const u of files) await D.download(u, path.join(dir, decodeURIComponent(u.split('/').pop())), 'engine:' + u.split('/').pop());
-  } else throw new Error(`No Windows build found at ${ACE_WIN_URL}. Build acestep.cpp yourself and use "Choose folder…" to point at ace-lm.exe.`);
-  return useMusicEngine(await D.findFile(dir, 'ace-lm.exe'), `${variant} – ${version}`);
+  } else if (Object.keys(loose).length) {
+    const folder = pickAce(Object.keys(loose), variant, (x) => x);
+    await fsp.rm(dir, { recursive: true, force: true }); await fsp.mkdir(dir, { recursive: true });
+    // one build holds every backend (CUDA, Vulkan, CPU loaded at runtime): skip test tools and backends that weren't asked for
+    const skip = (u) => /\/(test-[^/]*|vulkan-shaders-gen)\.exe$/i.test(u) || (variant !== 'cuda' && /ggml-cuda[^/]*\.dll$/i.test(u)) || (variant === 'cpu' && /ggml-vulkan[^/]*\.dll$/i.test(u));
+    const list = loose[folder].filter((u) => !skip(u));
+    for (const [i, u] of list.entries()) { log(`Downloading the music engine (${i + 1}/${list.length}): ${decodeURIComponent(u.split('/').pop())}`); await D.download(u, path.join(dir, decodeURIComponent(u.split('/').pop())), 'engine:' + u.split('/').pop()); }
+    version = decodeURIComponent(folder.slice(ACE_WIN_URL.length)) || 'prebuilt';
+  } else throw new Error(`No pre-built Windows music engine could be found (${why.join('; ')}). You can build acestep.cpp yourself (buildcuda.cmd) and use "Choose folder…" to point at ace-lm.exe.`);
+  const lm = await D.findFile(dir, 'ace-lm.exe');
+  if (!lm) throw new Error('ace-lm.exe not found in the downloaded music engine');
+  let cuda = '';
+  if (variant === 'cuda') { try { cuda = await addCudaRuntime(path.dirname(lm), log); } catch (e) { cuda = 'CUDA runtime: ' + e.message; } }
+  const r = useMusicEngine(lm, `${variant} – ${version}`);
+  return { ...r, note: cuda };
 }
 function useMusicEngine(lmExe, label) {
   if (!exists(lmExe)) throw new Error('ace-lm.exe not found');

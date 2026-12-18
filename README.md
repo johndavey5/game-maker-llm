@@ -2,17 +2,24 @@
 
 **Run AI models on your own PC, fully offline. Chat, code, make games, and create images, voices and music, with an AI that can use your computer.**
 
-### ⬇ [Download LocalLLMStudio-1.0.2-portable.exe](https://github.com/johndavey5/game-maker-llm/raw/main/release/LocalLLMStudio-1.0.2-portable.exe)
+### ⬇ [Download LocalLLMStudio-1.0.3-portable.exe](https://github.com/johndavey5/game-maker-llm/raw/main/release/LocalLLMStudio-1.0.3-portable.exe)
 
 110 MB · Windows 10/11 64-bit · no install needed (it's a portable app: just double-click it).
 The file isn't code-signed, so Windows SmartScreen may warn the first time: click **More info → Run anyway**.
 All versions: [Releases](https://github.com/johndavey5/game-maker-llm/releases).
 
-### 🆕 What's new in 1.0.2
+### 🆕 What's new in 1.0.3
+- **🤗 Sign in to Hugging Face**: models that need permission (Llama, Gemma, some image and voice models) now download like any other. Click **🤗 Sign in** in Discover (or Settings); the real huggingface.co login page opens in its own window, so your password goes only to Hugging Face. Gated models show a 🔒 banner with **Open page to accept terms** and **Check again**, and you stay signed in after restarting. Pasting a token in Settings still works.
+- **Fixed: ACE-Step "Install NVIDIA CUDA" said no Windows build was found.** The music engine is now found on the author's download page, and the NVIDIA CUDA 13 files it needs are added automatically (copied from your CUDA chat engine, or downloaded from llama.cpp). Vulkan and CPU installs skip the 164 MB CUDA file.
+- **Fixed: you couldn't scroll while the AI was writing** in Chat and in the Code page. The view now follows new text only while you're at the bottom; scroll up to read and it stays put, with a **↓ Jump to latest** button. Long chats also stay smooth.
+
+<details><summary>1.0.2</summary>
+
 - **💥 Sound effects**: instant, offline game sounds (coin, jump, laser, explosion, hit, powerup, footstep, door, magic, win, lose and more) in a new **Create → SFX** tab, and as the `generate_sfx` tool, so the AI adds sounds to your games in Chat and Code.
 - **📸 Game snapshots**: the `game_snapshot` tool shows a picture of the game you're making, right in Chat and Code. It renders HTML5 games (and can press keys first), runs Godot / pygame games, or captures any editor or game window. Vision models also look at it to check and fix their work.
 - **Downloads you can trust**: every download resumes after a dropped connection (up to 10 tries), is checked against Hugging Face's SHA-256 checksum, and shows a progress bar with speed and time left. Pause, Resume and Retry buttons; an overall progress bar in the top bar on every page; and a live % on each Download button.
 - **📚 All models in Discover**: browse every GGUF model on Hugging Face page by page, filtered by type (chat, vision, image generation, text to speech, speech recognition, music/audio, embeddings). Image, voice and music models download into their own folders for 🎨 Create.
+</details>
 
 <details><summary>1.0.1</summary>
 
@@ -57,7 +64,7 @@ First release: local chat (llama.cpp, CUDA/Vulkan/ROCm/CPU), Discover and My Mod
 
 ## Quick start
 
-1. **Download and run** `LocalLLMStudio-1.0.2-portable.exe`.
+1. **Download and run** `LocalLLMStudio-1.0.3-portable.exe`.
 2. **Install the AI engine.** On first launch a welcome window detects your graphics card and recommends an engine (NVIDIA → CUDA, AMD/Intel → Vulkan, no GPU → CPU). Click **Install**. This is a one-time download (about 30–600 MB) from the official llama.cpp releases on GitHub.
 3. **Get a model.** Open **Discover**, pick a model from the ⭐ Catalog (for example *Qwen3-8B* for an 8–16 GB GPU, *Qwen3-4B* for smaller PCs) and click a download. Or drag `.gguf` files you already have onto **My Models**.
 4. **Load and chat.** Pick the model in the top bar, press **Load**, and type.
@@ -183,7 +190,7 @@ All three run **offline on your GPU** once set up. Open the **⚙ Setup** sectio
 
 Tips:
 - Image quality is chosen for your VRAM automatically ("best for my GPU"); smaller and higher-quality options are offered. **Offload to CPU** lets 8 GB GPUs run it.
-- If a model repository is *gated* on Hugging Face, accept its terms on the website and paste your Hugging Face token in **Settings → Hugging Face**.
+- If a model needs permission on Hugging Face, click **🤗 Sign in** (Discover or Settings), then **Open page to accept terms** on the model; after that it downloads normally.
 - Ideogram 4.6 Dev's licence allows personal use and businesses under US$1M revenue; ACE-Step 1.5 is MIT.
 
 ### 🎬 Cartoons and game assets made by the AI
@@ -224,7 +231,7 @@ With **🖱 Control PC** on as well, the AI can also click through the editor it
 - AI engine install/switch (CUDA 12/13, Vulkan, HIP, CPU, or your own `llama-server.exe`), engine port and log.
 - Folders for models and projects.
 - Optional **Ollama** and **online OpenAI-compatible APIs** (OpenAI, OpenRouter, Groq, LM Studio, KoboldCpp, …) if you want to mix local and online models.
-- Hugging Face token (only for gated models), theme, auto-approve, minimize-on-control.
+- Hugging Face account (**Sign in / Sign out**, or paste a token), theme, auto-approve, minimize-on-control.
 
 ---
 
@@ -261,9 +268,9 @@ The AI has full access to your PC when you switch tools on, so the app asks befo
 | Model won't load / out of memory | Lower **GPU offload** or **Context length**, or use a smaller quant (Q4_K_M). Check **Settings → Engine log**. |
 | Very slow | Make sure a GPU engine (CUDA/Vulkan) is installed, not CPU only, and GPU offload is high. |
 | CUDA engine fails | Update the NVIDIA driver, or use CUDA 12 instead of 13, or Vulkan. |
-| "gated" download error | Accept the model's terms on huggingface.co and add your token in Settings. |
+| "needs permission" / gated download error | Click **🤗 Sign in** on the download, then **Accept terms** to open the model page and agree, then **Retry**. |
 | AI doesn't use tools | Use a model with the 🛠 Tools badge and switch on the tool group under the message box. |
-| Music engine download fails | Download the acestep.cpp Windows build yourself and use **Use existing ace-lm.exe…**. |
+| Music engine download fails | Try again (it resumes). For CUDA, update the NVIDIA driver (CUDA 13 needs driver 580 or newer), or install the Vulkan version. You can also build acestep.cpp yourself and use **Use existing ace-lm.exe…**. |
 
 ## Build from source
 ```

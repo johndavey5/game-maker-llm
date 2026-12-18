@@ -2,7 +2,7 @@
 // Runs local GGUF models with llama.cpp (llama-server), talks to Ollama or any
 // OpenAI-compatible online API, and gives the model tools to use the PC,
 // write code and build games.
-const { app, BrowserWindow, ipcMain, dialog, shell, Menu, desktopCapturer } = require('electron');
+const { app, BrowserWindow, ipcMain, dialog, shell, Menu, desktopCapturer, session } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const fsp = fs.promises;
@@ -104,6 +104,65 @@ async function sha256File(file, onProgress) {
   });
   return h.digest('hex');
 }
+// ---- Hugging Face sign-in: the real huggingface.co login page runs in its own window with a
+// persistent session; its cookies (or a pasted token) are sent with every Hugging Face request,
+// so gated / permission-only files download like any other.
+const hfSes = () => session.fromPartition('persist:hf');
+async function hfAuth(url) {
+  if (!String(url).startsWith(HF)) return {};
+  // signed in on huggingface.co (session cookie "token") wins; else a pasted access token
+  try {
+    const ck = await hfSes().cookies.get({ url: HF });
+    if (ck.some((c) => c.name === 'token')) return { Cookie: ck.map((c) => `${c.name}=${c.value}`).join('; ') };
+  } catch {}
+  return settings.hfToken ? { Authorization: 'Bearer ' + settings.hfToken } : {};
+}
+async function hfFetch(url, opts = {}) {
+  return fetch(url, { ...opts, headers: { 'User-Agent': UA, ...(await hfAuth(url)), ...(opts.headers || {}) } });
+}
+async function hfWhoami() {
+  try {
+    const r = await hfFetch(`${HF}/api/whoami-v2`);
+    if (!r.ok) return null;
+    const j = await r.json();
+    if (!j || !j.name) return null;
+    return { name: j.name, fullname: j.fullname || j.name, avatar: j.avatarUrl ? (j.avatarUrl.startsWith('http') ? j.avatarUrl : HF + j.avatarUrl) : '', via: (await hfAuth(HF)).Cookie ? 'login' : 'token' };
+  } catch { return null; }
+}
+let hfWin = null;
+function hfWindow(url, title) {
+  if (hfWin && !hfWin.isDestroyed()) { hfWin.loadURL(url); hfWin.focus(); return hfWin; }
+  hfWin = new BrowserWindow({ width: 1000, height: 780, title, parent: win || undefined, autoHideMenuBar: true, backgroundColor: '#ffffff',
+    webPreferences: { partition: 'persist:hf', contextIsolation: true, nodeIntegration: false, sandbox: true } });
+  // "Sign in with GitHub/Google" etc. may open pop-ups: keep them in the same signed-in session
+  hfWin.webContents.setWindowOpenHandler(() => ({ action: 'allow', overrideBrowserWindowOptions: { autoHideMenuBar: true, webPreferences: { partition: 'persist:hf', contextIsolation: true, nodeIntegration: false, sandbox: true } } }));
+  hfWin.on('closed', () => { hfWin = null; });
+  hfWin.loadURL(url);
+  return hfWin;
+}
+async function hfAccess(repo, file) {
+  try {
+    const r = await hfFetch(`${HF}/${repo}/resolve/main/${file.split('/').map(encodeURIComponent).join('/')}`, { method: 'HEAD', redirect: 'manual' });
+    return r.status < 400;
+  } catch { return false; }
+}
+// keep the sign-in across app restarts: session-only cookies are saved with a 30-day expiry
+async function hfKeepLogin() {
+  try {
+    const ses = hfSes();
+    for (const c of await ses.cookies.get({ url: HF })) {
+      if (!c.session) continue;
+      await ses.cookies.set({ url: HF, name: c.name, value: c.value, path: c.path, secure: c.secure, httpOnly: c.httpOnly, sameSite: c.sameSite,
+        ...(c.hostOnly ? {} : { domain: c.domain }), expirationDate: Date.now() / 1000 + 30 * 86400 });
+    }
+    await ses.cookies.flushStore();
+  } catch (e) { console.error('hf cookies', e); }
+}
+async function hfRefreshUser() {
+  const u = await hfWhoami();
+  settings = { ...settings, hfUser: u }; saveSettings(); send('hf-user', u);
+  return u;
+}
 // Robust resumable download: retries with resume, stall detection, size + SHA-256 verification.
 // expect = { size, sha256 } when known (Hugging Face and GitHub give both).
 async function download(url, dest, id, headers = {}, expect = {}) {
@@ -127,12 +186,12 @@ async function download(url, dest, id, headers = {}, expect = {}) {
       let stallTimer = null; const stall = () => { clearTimeout(stallTimer); stallTimer = setTimeout(() => attemptCtrl.abort(new Error('stalled')), 60000); };
       try {
         stall();
-        const res = await fetch(url, { headers: { 'User-Agent': UA, ...headers, ...(start ? { Range: `bytes=${start}-` } : {}) }, signal: attemptCtrl.signal, redirect: 'follow' });
+        const res = await fetch(url, { headers: { 'User-Agent': UA, ...(await hfAuth(url)), ...headers, ...(start ? { Range: `bytes=${start}-` } : {}) }, signal: attemptCtrl.signal, redirect: 'follow' });
         if (res.status === 416) { // range past the end: the part is complete (or bad)
           if (!want || start === want) break;
           await fsp.rm(part, { force: true }); throw new Error('HTTP 416');
         }
-        if (res.status === 401 || res.status === 403) { const e = new Error(`HTTP ${res.status}: this file needs permission. If it is a gated model, accept its terms on huggingface.co and add your token in Settings.`); e.fatal = true; throw e; }
+        if (res.status === 401 || res.status === 403) { const e = new Error(`HTTP ${res.status}: this file needs permission. Sign in to Hugging Face (Discover → 🤗 Sign in), open the model page and accept its terms, then press Retry.`); e.fatal = true; e.perm = true; throw e; }
         if (res.status === 404) { const e = new Error('HTTP 404: file not found on the server'); e.fatal = true; throw e; }
         if (res.status === 200) start = 0;
         else if (res.status !== 206) throw new Error(`HTTP ${res.status} ${res.statusText}`);
@@ -245,8 +304,8 @@ async function findFile(root, name) {
 async function extractZip(zip, dest) {
   await fsp.mkdir(dest, { recursive: true });
   const cmd = IS_WIN
-    ? ['powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', `Expand-Archive -LiteralPath '${zip.replace(/'/g, "''")}' -DestinationPath '${dest.replace(/'/g, "''")}' -Force`]]
-    : /\.tar\.gz$/i.test(zip) ? ['tar', ['-xzf', zip, '-C', dest]] : ['unzip', ['-o', zip, '-d', dest]];
+    ? (!/\.zip$/i.test(zip) ? ['tar.exe', ['-xf', zip, '-C', dest]] : ['powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', `Expand-Archive -LiteralPath '${zip.replace(/'/g, "''")}' -DestinationPath '${dest.replace(/'/g, "''")}' -Force`]])
+    : /\.(tar\.gz|tgz|7z)$/i.test(zip) ? ['tar', ['-xf', zip, '-C', dest]] : ['unzip', ['-o', zip, '-d', dest]];
   await new Promise((res, rej) => {
     const p = spawn(cmd[0], cmd[1], { windowsHide: true });
     let err = '';
@@ -937,7 +996,7 @@ function registerIpc() {
   handle('media:setupVoice', (o) => media.setupVoice(o));
   handle('media:image', async (o) => { const r = await media.generateImage(o); send('fs-changed', r.path); return r; });
   handle('media:speak', async (o) => { const r = await media.speak(o); const url = 'data:audio/wav;base64,' + (await fsp.readFile(r.path)).toString('base64'); media.cleanSpeech(); return { ...r, url }; });
-  handle('media:installMusic', (v) => media.installMusicEngine(v));
+  handle('media:installMusic', (v) => media.installMusicEngine(v, (m) => send('media-log', m)));
   handle('media:useMusicEngine', async () => { const r = await dialog.showOpenDialog(win, { title: 'Select ace-lm.exe (acestep.cpp)', properties: ['openFile'], filters: [{ name: 'ace-lm', extensions: ['exe'] }] }); return r.canceled ? null : media.useMusicEngine(r.filePaths[0], 'custom'); });
   handle('media:setupMusic', (o) => media.setupMusic(o));
   handle('media:music', async (o) => { const r = await media.generateMusic(o); send('fs-changed', r.path); const mime = /\.wav$/i.test(r.path) ? 'audio/wav' : 'audio/mpeg'; return { ...r, url: `data:${mime};base64,` + (await fsp.readFile(r.path)).toString('base64') }; });
@@ -987,14 +1046,14 @@ function registerIpc() {
 
   handle('hf:search', async (q, sort = 'downloads') => {
     const url = `${HF}/api/models?search=${encodeURIComponent(q)}&filter=gguf&sort=${sort}&direction=-1&limit=40`;
-    const r = await fetch(url, { headers: { 'User-Agent': UA, ...(settings.hfToken ? { Authorization: 'Bearer ' + settings.hfToken } : {}) } });
+    const r = await hfFetch(url);
     if (!r.ok) throw new Error('Hugging Face: HTTP ' + r.status);
     return (await r.json()).map((m) => ({ id: m.id, downloads: m.downloads, likes: m.likes, updated: m.lastModified, tags: m.tags || [], pipeline: m.pipeline_tag }));
   });
   handle('hf:files', async (repo) => {
     const out = [];
     async function tree(p) {
-      const r = await fetch(`${HF}/api/models/${repo}/tree/main${p ? '/' + p : ''}`, { headers: { 'User-Agent': UA, ...(settings.hfToken ? { Authorization: 'Bearer ' + settings.hfToken } : {}) } });
+      const r = await hfFetch(`${HF}/api/models/${repo}/tree/main${p ? '/' + p : ''}`);
       if (!r.ok) throw new Error('Hugging Face: HTTP ' + r.status);
       for (const f of await r.json()) {
         if (f.type === 'directory') await tree(f.path);
@@ -1003,24 +1062,55 @@ function registerIpc() {
     }
     await tree('');
     let readme = '';
-    try { readme = (await (await fetch(`${HF}/${repo}/raw/main/README.md`)).text()).slice(0, 4000); } catch {}
-    return { files: out, readme };
+    try { readme = (await (await hfFetch(`${HF}/${repo}/raw/main/README.md`)).text()).slice(0, 4000); } catch {}
+    let gated = false;
+    try { const r = await hfFetch(`${HF}/api/models/${repo}`); if (r.ok) gated = (await r.json()).gated || false; } catch {}
+    const access = gated && out.length ? await hfAccess(repo, out[0].path) : true;
+    return { files: out, readme, gated, access };
   });
   handle('hf:download', async (repo, file, meta = {}) => {
     // image / voice / music GGUFs go into their own folders so they don't show up as chat models
     const sub = { image: 'image', voice: 'voice', music: 'music' }[meta.kind] || '';
     const dest = path.join(settings.modelsDir, ...(sub ? [sub] : []), repo.replace('/', path.sep), ...file.split('/'));
     const id = `${repo}/${file}`;
-    download(`${HF}/${repo}/resolve/main/${file.split('/').map(encodeURIComponent).join('/')}?download=true`, dest, id, settings.hfToken ? { Authorization: 'Bearer ' + settings.hfToken } : {}, { size: meta.size, sha256: meta.sha256 }).catch(() => {});
+    download(`${HF}/${repo}/resolve/main/${file.split('/').map(encodeURIComponent).join('/')}?download=true`, dest, id, {}, { size: meta.size, sha256: meta.sha256 }).catch(() => {});
     return id;
   });
+  handle('hf:whoami', () => hfRefreshUser());
+  handle('hf:access', (repo, file) => hfAccess(repo, file));
+  handle('hf:login', () => new Promise((resolve) => {
+    const w = hfWindow(`${HF}/login`, 'Sign in to Hugging Face');
+    let finished = false;
+    const finish = async () => {
+      if (finished) return; finished = true;
+      clearInterval(t); const u = await hfRefreshUser(); if (u) await hfKeepLogin();
+      if (w && !w.isDestroyed() && u) w.close();
+      resolve(u);
+    };
+    // signed in once whoami answers; checked after each page load and every 2 s
+    const check = async () => { if (finished) return; const ck = await hfSes().cookies.get({ url: HF, name: 'token' }).catch(() => []); if (ck.length && await hfWhoami()) finish(); };
+    const t = setInterval(check, 2000);
+    w.webContents.on('did-navigate', check);
+    w.on('closed', finish);
+  }));
+  handle('hf:logout', async () => {
+    try { await hfSes().clearStorageData(); } catch {}
+    settings = { ...settings, hfUser: null, hfToken: '' }; saveSettings(); send('settings-changed', settings); send('hf-user', null);
+    return true;
+  });
+  // opens the model page in the signed-in window so the user can accept the terms / request access
+  handle('hf:openRepo', (repo) => new Promise((resolve) => {
+    if (!/^[\w.-]+\/[\w.-]+$/.test(repo)) throw new Error('Bad repo');
+    const w = hfWindow(`${HF}/${repo}`, repo + ' - Hugging Face');
+    w.once('closed', () => resolve(true));
+  }));
   handle('dl:retry', (id) => { const j = dlJobs.get(id); if (!j) throw new Error('Nothing to retry'); download(...j).catch(() => {}); return true; });
   handle('dl:active', () => [...downloads.keys()]);
   // every GGUF model on Hugging Face, page by page (cursor from the Link header)
   handle('hf:browse', async ({ q = '', sort = 'downloads', pipeline = '', next = '' } = {}) => {
     const url = next || `${HF}/api/models?filter=gguf${pipeline ? '&pipeline_tag=' + encodeURIComponent(pipeline) : ''}${q ? '&search=' + encodeURIComponent(q) : ''}&sort=${encodeURIComponent(sort)}&direction=-1&limit=100`;
     if (!url.startsWith(HF + '/api/models?')) throw new Error('Bad page URL');
-    const r = await fetch(url, { headers: { 'User-Agent': UA, ...(settings.hfToken ? { Authorization: 'Bearer ' + settings.hfToken } : {}) } });
+    const r = await hfFetch(url);
     if (!r.ok) throw new Error('Hugging Face: HTTP ' + r.status);
     const m = (r.headers.get('link') || '').match(/<([^>]+)>;\s*rel="next"/);
     const items = (await r.json()).map((x) => ({ id: x.id, downloads: x.downloads, likes: x.likes, updated: x.lastModified, tags: x.tags || [], pipeline: x.pipeline_tag }));
@@ -1086,7 +1176,7 @@ app.whenReady().then(() => {
   loadSettings();
   computer.init(path.join(DATA, 'bin'));
   skills.init(path.join(DATA, 'skills'));
-  media.init({ dataDir: DATA, settings: () => settings, save: (patch) => { settings = { ...settings, ...patch }; saveSettings(); send('settings-changed', settings); }, send, download, extractZip, findFile });
+  media.init({ dataDir: DATA, settings: () => settings, save: (patch) => { settings = { ...settings, ...patch }; saveSettings(); send('settings-changed', settings); }, send, download, extractZip, findFile, hfFetch, findEngineRelease });
   Menu.setApplicationMenu(null);
   registerIpc();
   createWindow();
