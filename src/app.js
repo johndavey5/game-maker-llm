@@ -349,7 +349,7 @@ async function loadModel(p) {
 $('#btn-load').onclick = () => { const a = S.settings.active; if (a && a.kind === 'gguf') loadModel(a.id); };
 $('#btn-eject').onclick = async () => { await api.invoke('engine:unload'); };
 api.on('engine-state', (s) => { S.engine = s; updateStatus(); });
-api.on('engine-log', (l) => { const el = $('#engine-log'); if (el) { el.textContent += l + '\n'; el.scrollTop = el.scrollHeight; } });
+api.on('engine-log', (l) => { if (/instead.$/.test(l)) { const w = $('#engine-progress') || $('#welcome-progress'); if (w) w.textContent = l; } const el = $('#engine-log'); if (el) { el.textContent += l + '\n'; el.scrollTop = el.scrollHeight; } });
 
 // ---------------------------------------------------------------- CHAT view
 const curChat = () => S.chats.find((c) => c.id === S.chatId);
@@ -875,7 +875,7 @@ const ENGINE_NAMES = { cuda12: 'NVIDIA CUDA 12', cuda13: 'NVIDIA CUDA 13', vulka
 async function installEngine(variant, progressEl) {
   try {
     const r = await api.invoke('engine:install', variant);
-    S.settings = await api.invoke('settings:get'); toast('Engine installed: ' + ENGINE_NAMES[variant] + ' ' + r.version, 'ok');
+    S.settings = await api.invoke('settings:get'); toast(r.fellBack ? `${ENGINE_NAMES[variant]} isn't in the recent llama.cpp releases, so ${ENGINE_NAMES[r.variant]} (${r.version}) was installed instead. It works the same way.` : 'Engine installed: ' + ENGINE_NAMES[r.variant || variant] + ' ' + r.version, 'ok');
     bindPanel(); return true;
   } catch (err) { if (progressEl) progressEl.textContent = '⚠ ' + cleanErr(err); toast(cleanErr(err), 'err'); return false; }
 }

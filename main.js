@@ -187,7 +187,7 @@ async function extractZip(zip, dest) {
   await fsp.mkdir(dest, { recursive: true });
   const cmd = IS_WIN
     ? ['powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', `Expand-Archive -LiteralPath '${zip.replace(/'/g, "''")}' -DestinationPath '${dest.replace(/'/g, "''")}' -Force`]]
-    : ['unzip', ['-o', zip, '-d', dest]];
+    : /\.tar\.gz$/i.test(zip) ? ['tar', ['-xzf', zip, '-C', dest]] : ['unzip', ['-o', zip, '-d', dest]];
   await new Promise((res, rej) => {
     const p = spawn(cmd[0], cmd[1], { windowsHide: true });
     let err = '';
@@ -197,26 +197,44 @@ async function extractZip(zip, dest) {
   });
 }
 
-async function installEngine(variant) {
-  const r = await fetch('https://api.github.com/repos/ggml-org/llama.cpp/releases/latest', { headers: { 'User-Agent': UA, Accept: 'application/vnd.github+json' } });
+// Find the newest llama.cpp release that has every file we need. Releases come out several
+// times a day and their files upload one by one, so "latest" is often still incomplete.
+async function findEngineRelease(pats) {
+  const r = await fetch('https://api.github.com/repos/ggml-org/llama.cpp/releases?per_page=15', { headers: { 'User-Agent': UA, Accept: 'application/vnd.github+json' } });
+  if (r.status === 403 || r.status === 429) throw new Error('GitHub is rate-limiting downloads from your internet address right now. Wait a few minutes and try again.');
   if (!r.ok) throw new Error('GitHub API: HTTP ' + r.status);
-  const rel = await r.json();
-  const pats = {
-    cpu: [/bin-win-cpu-x64\.zip$/i],
-    vulkan: [/bin-win-vulkan-x64\.zip$/i],
-    cuda12: [/bin-win-cuda-12[.\d]*-x64\.zip$/i, /^cudart-.*win-cuda-12[.\d]*-x64\.zip$/i],
-    cuda13: [/bin-win-cuda-13[.\d]*-x64\.zip$/i, /^cudart-.*win-cuda-13[.\d]*-x64\.zip$/i],
-    hip: [/bin-win-hip.*-x64\.zip$/i],
-    linux: [/bin-ubuntu-x64\.zip$/i],
-    linuxvulkan: [/bin-ubuntu-vulkan-x64\.zip$/i],
-    mac: [/bin-macos-arm64\.zip$/i],
-  }[variant];
-  if (!pats) throw new Error('Unknown engine variant ' + variant);
+  const rels = (await r.json()).filter((x) => !x.draft);
+  for (const rel of rels) {
+    const assets = pats.map((pat) => (rel.assets || []).find((a) => pat.test(a.name) && a.state !== 'starter'));
+    if (assets.every(Boolean)) return { rel, assets };
+  }
+  return null;
+}
+const ENGINE_PATS = {
+  cpu: [/bin-win-cpu-x64\.zip$/i],
+  vulkan: [/bin-win-vulkan-x64\.zip$/i],
+  cuda12: [/^llama-.*bin-win-cuda-12[.\d]*-x64\.zip$/i, /^cudart-.*win-cuda-12[.\d]*-x64\.zip$/i],
+  cuda13: [/^llama-.*bin-win-cuda-13[.\d]*-x64\.zip$/i, /^cudart-.*win-cuda-13[.\d]*-x64\.zip$/i],
+  hip: [/bin-win-(hip|rocm)[-.\w]*-x64\.zip$/i],
+  linux: [/bin-ubuntu-x64\.(zip|tar\.gz)$/i],
+  linuxvulkan: [/bin-ubuntu-vulkan-x64\.(zip|tar\.gz)$/i],
+  mac: [/bin-macos-arm64\.(zip|tar\.gz)$/i],
+};
+const ENGINE_FALLBACK = { cuda13: 'cuda12', cuda12: 'vulkan', hip: 'vulkan' };
+async function installEngine(variant) {
+  if (!ENGINE_PATS[variant]) throw new Error('Unknown engine variant ' + variant);
+  let found = await findEngineRelease(ENGINE_PATS[variant]);
+  const asked = variant;
+  while (!found && ENGINE_FALLBACK[variant]) {
+    variant = ENGINE_FALLBACK[variant];
+    send('engine-log', `No ${asked} build in the recent llama.cpp releases — installing ${variant} instead.`);
+    found = await findEngineRelease(ENGINE_PATS[variant]);
+  }
+  if (!found) throw new Error(`No ${asked} build found in the recent llama.cpp releases. Try another engine (Vulkan works on all GPUs), or download one from github.com/ggml-org/llama.cpp/releases and use "Use existing llama-server.exe…".`);
+  const { rel, assets } = found;
   const dir = path.join(DATA, 'engine', variant);
   await fsp.rm(dir, { recursive: true, force: true });
-  for (const pat of pats) {
-    const asset = rel.assets.find((a) => pat.test(a.name));
-    if (!asset) { if (pat === pats[0]) throw new Error(`No ${variant} build found in release ${rel.tag_name}`); continue; }
+  for (const asset of assets) {
     const zip = path.join(DATA, 'engine', asset.name);
     await download(asset.browser_download_url, zip, 'engine:' + asset.name);
     send('engine-log', `Extracting ${asset.name} ...`);
@@ -227,7 +245,7 @@ async function installEngine(variant) {
   if (!exe) throw new Error('llama-server not found in downloaded archive');
   if (!IS_WIN) await fsp.chmod(exe, 0o755).catch(() => {});
   settings.enginePath = exe; settings.engineVariant = `${variant} (${rel.tag_name})`; saveSettings();
-  return { enginePath: exe, version: rel.tag_name };
+  return { enginePath: exe, version: rel.tag_name, variant, fellBack: variant !== asked };
 }
 
 async function bundledEngine() {

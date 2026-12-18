@@ -22,8 +22,16 @@ async function latestRelease(repo) {
   if (!r.ok) throw new Error(`GitHub (${repo}): HTTP ${r.status}`);
   return r.json();
 }
+// newest release that already has the main file (new releases upload their files one by one)
+async function releaseWith(repo, pat) {
+  const r = await fetch(`https://api.github.com/repos/${repo}/releases?per_page=10`, { headers: { 'User-Agent': UA, Accept: 'application/vnd.github+json' } });
+  if (r.status === 403 || r.status === 429) throw new Error('GitHub is rate-limiting downloads from your internet address right now. Wait a few minutes and try again.');
+  if (!r.ok) throw new Error(`GitHub (${repo}): HTTP ${r.status}`);
+  const rels = (await r.json()).filter((x) => !x.draft);
+  return rels.find((x) => (x.assets || []).some((a) => pat.test(a.name) && !/^cudart/i.test(a.name))) || rels[0] || (() => { throw new Error(`No releases found in ${repo}`); })();
+}
 async function installFromRelease(repo, patterns, dirName, exeNames, idPrefix) {
-  const rel = await latestRelease(repo);
+  const rel = await releaseWith(repo, patterns[0]);
   const dir = path.join(D.dataDir, 'engine', dirName);
   await fsp.rm(dir, { recursive: true, force: true });
   let got = 0;
