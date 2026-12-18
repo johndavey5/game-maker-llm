@@ -1,0 +1,62 @@
+{
+  "name": "local-llm-studio",
+  "version": "1.0.0",
+  "description": "Run local AI models offline: chat, PC control, vibe coding and game making",
+  "main": "main.js",
+  "scripts": {
+    "start": "electron .",
+    "dist:win": "electron-builder --win portable nsis --x64",
+    "dist:dir": "electron-builder --win dir --x64"
+  },
+  "keywords": [],
+  "author": "Local LLM Studio",
+  "license": "MIT",
+  "devDependencies": {
+    "electron": "^45.8.2",
+    "electron-builder": "^26.18.0"
+  },
+  "productName": "Local LLM Studio",
+  "build": {
+    "appId": "com.localllmstudio.app",
+    "productName": "Local LLM Studio",
+    "files": [
+      "main.js",
+      "preload.js",
+      "computer.js",
+      "skills.js",
+      "src/**/*",
+      "package.json"
+    ],
+    "extraResources": [
+      {
+        "from": "engine",
+        "to": "engine",
+        "filter": [
+          "**/*"
+        ]
+      }
+    ],
+    "directories": {
+      "output": "dist"
+    },
+    "win": {
+      "target": [
+        "nsis",
+        "portable"
+      ],
+      "signAndEditExecutable": true,
+      "artifactName": "${productName}-${version}-${arch}-${target}.${ext}",
+      "signExecutable": false,
+      "icon": "build/icon.png"
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "artifactName": "${productName}-Setup-${version}.${ext}"
+    },
+    "portable": {
+      "artifactName": "${productName}-${version}-portable.${ext}"
+    }
+  }
+}

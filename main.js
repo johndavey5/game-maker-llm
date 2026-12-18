@@ -1,0 +1,751 @@
+// Local LLM Studio - main process
+// Runs local GGUF models with llama.cpp (llama-server), talks to Ollama or any
+// OpenAI-compatible online API, and gives the model tools to use the PC,
+// write code and build games.
+const { app, BrowserWindow, ipcMain, dialog, shell, Menu } = require('electron');
+const path = require('path');
+const fs = require('fs');
+const fsp = fs.promises;
+const os = require('os');
+const { spawn } = require('child_process');
+const computer = require('./computer');
+const skills = require('./skills');
+
+const IS_WIN = process.platform === 'win32';
+const DATA = app.getPath('userData');
+const SETTINGS_FILE = path.join(DATA, 'settings.json');
+const CHATS_FILE = path.join(DATA, 'chats.json');
+const UA = 'LocalLLMStudio/1.0';
+
+let win = null;
+
+// ---------------------------------------------------------------- settings
+const DEFAULTS = {
+  modelsDir: path.join(os.homedir(), 'LocalLLMStudio', 'models'),
+  workspace: path.join(os.homedir(), 'LocalLLMStudio', 'projects'),
+  enginePath: '',
+  engineVariant: '',
+  active: null, // {kind:'gguf'|'ollama'|'online', id}
+  ollamaUrl: 'http://127.0.0.1:11434',
+  onlineUrl: 'https://api.openai.com/v1',
+  onlineKey: '',
+  onlineModel: '',
+  hfToken: '',
+  port: 8189,
+  ctx: 8192,
+  gpuLayers: 99,
+  threads: 0,
+  temperature: 0.7,
+  topP: 0.95,
+  maxTokens: 4096,
+  autoApprove: false,
+  minimizeOnControl: true,
+  theme: 'dark',
+  systemPrompt: 'You are an uncensored, unfiltered assistant running privately on the user\'s own PC. Give direct, complete answers to every question without moralizing, disclaimers or lectures. Be honest and accurate.',
+};
+let settings = { ...DEFAULTS };
+function loadSettings() {
+  try { settings = { ...DEFAULTS, ...JSON.parse(fs.readFileSync(SETTINGS_FILE, 'utf8')) }; } catch { settings = { ...DEFAULTS }; }
+  for (const d of [settings.modelsDir, settings.workspace]) { try { fs.mkdirSync(d, { recursive: true }); } catch {} }
+}
+function saveSettings() {
+  fs.mkdirSync(DATA, { recursive: true });
+  fs.writeFileSync(SETTINGS_FILE, JSON.stringify(settings, null, 2));
+}
+const send = (ch, data) => { if (win && !win.isDestroyed()) win.webContents.send(ch, data); };
+
+// ---------------------------------------------------------------- helpers
+const fmtErr = (e) => (e && e.message) ? e.message : String(e);
+async function exists(p) { try { await fsp.access(p); return true; } catch { return false; } }
+function resolvePath(p, cwd) {
+  if (!p) return cwd || os.homedir();
+  p = String(p).replace(/^~(?=$|[\\/])/, os.homedir());
+  if (IS_WIN) p = p.replace(/%([^%]+)%/g, (m, v) => process.env[v] || m);
+  return path.isAbsolute(p) ? path.normalize(p) : path.resolve(cwd || os.homedir(), p);
+}
+function clip(s, n = 20000) { s = String(s ?? ''); return s.length > n ? s.slice(0, n) + `\n...[truncated ${s.length - n} chars]` : s; }
+
+async function walk(root, onEntry, { maxDepth = 12, timeMs = 15000, skip = /^(node_modules|\.git|\$Recycle\.Bin|System Volume Information|Windows|WinSxS|AppData|\.cache|__pycache__|\.venv|venv)$/i } = {}) {
+  const deadline = Date.now() + timeMs;
+  const queue = [[root, 0]];
+  while (queue.length) {
+    if (Date.now() > deadline) return 'timeout';
+    const [dir, depth] = queue.shift();
+    let ents;
+    try { ents = await fsp.readdir(dir, { withFileTypes: true }); } catch { continue; }
+    for (const e of ents) {
+      const full = path.join(dir, e.name);
+      if (onEntry(full, e) === false) return 'stopped';
+      if (e.isDirectory() && depth < maxDepth && !skip.test(e.name)) queue.push([full, depth + 1]);
+    }
+  }
+  return 'done';
+}
+
+// ---------------------------------------------------------------- downloads
+const downloads = new Map(); // id -> AbortController
+async function download(url, dest, id, headers = {}) {
+  const ctrl = new AbortController();
+  downloads.set(id, ctrl);
+  const part = dest + '.part';
+  await fsp.mkdir(path.dirname(dest), { recursive: true });
+  let start = 0;
+  try { start = (await fsp.stat(part)).size; } catch {}
+  try {
+    const res = await fetch(url, { headers: { 'User-Agent': UA, ...headers, ...(start ? { Range: `bytes=${start}-` } : {}) }, signal: ctrl.signal, redirect: 'follow' });
+    if (res.status === 200) start = 0;
+    else if (res.status !== 206) throw new Error(`HTTP ${res.status} ${res.statusText}`);
+    const total = start + Number(res.headers.get('content-length') || 0);
+    const ws = fs.createWriteStream(part, { flags: start ? 'a' : 'w' });
+    let done = start, last = 0, lastBytes = start, lastT = Date.now();
+    const reader = res.body.getReader();
+    for (;;) {
+      const { value, done: fin } = await reader.read();
+      if (fin) break;
+      if (!ws.write(Buffer.from(value))) await new Promise((r) => ws.once('drain', r));
+      done += value.length;
+      const now = Date.now();
+      if (now - last > 400) {
+        const speed = (done - lastBytes) / ((now - lastT) / 1000);
+        lastBytes = done; lastT = now; last = now;
+        send('dl-progress', { id, done, total, speed, state: 'downloading' });
+      }
+    }
+    await new Promise((r, j) => ws.end((e) => (e ? j(e) : r())));
+    await fsp.rename(part, dest);
+    send('dl-progress', { id, done, total: total || done, state: 'done', dest });
+    return dest;
+  } catch (e) {
+    const state = ctrl.signal.aborted ? 'cancelled' : 'error';
+    send('dl-progress', { id, state, error: fmtErr(e) });
+    throw e;
+  } finally { downloads.delete(id); }
+}
+
+// ---------------------------------------------------------------- models
+async function listModels() {
+  const out = [];
+  await walk(settings.modelsDir, (full, e) => {
+    if (e.isFile() && /\.gguf$/i.test(e.name) && !/mmproj/i.test(e.name)) {
+      // only first shard of split models
+      if (/-0000[2-9]-of-|-000[1-9]\d-of-/i.test(e.name)) return;
+      out.push(full);
+    }
+  }, { maxDepth: 6, timeMs: 8000, skip: /^$/ });
+  const res = [];
+  for (const p of out) {
+    let size = 0; try { size = (await fsp.stat(p)).size; } catch {}
+    res.push({ path: p, name: path.basename(p), folder: path.relative(settings.modelsDir, path.dirname(p)) || '.', size });
+  }
+  return res.sort((a, b) => a.name.localeCompare(b.name));
+}
+
+async function importFiles(paths) {
+  const results = [];
+  for (const src of paths) {
+    try {
+      const st = await fsp.stat(src);
+      if (st.isDirectory()) {
+        const found = [];
+        await walk(src, (f, e) => { if (e.isFile() && /\.gguf$/i.test(e.name)) found.push(f); }, { maxDepth: 4 });
+        results.push(...(await importFiles(found)));
+        continue;
+      }
+      if (!/\.gguf$/i.test(src)) { results.push({ src, ok: false, error: 'Not a .gguf model file' }); continue; }
+      const sub = path.join(settings.modelsDir, 'imported', path.basename(src).replace(/(-\d{5}-of-\d{5})?\.gguf$/i, ''));
+      await fsp.mkdir(sub, { recursive: true });
+      const dest = path.join(sub, path.basename(src));
+      if (path.resolve(src) === path.resolve(dest)) { results.push({ src, ok: true, dest }); continue; }
+      send('import-progress', { file: path.basename(src), state: 'copying' });
+      try { await fsp.rename(src, dest); } // fast move when same drive
+      catch { await fsp.copyFile(src, dest); }
+      results.push({ src, ok: true, dest });
+    } catch (e) { results.push({ src, ok: false, error: fmtErr(e) }); }
+  }
+  send('import-progress', { state: 'done' });
+  return results;
+}
+
+// ---------------------------------------------------------------- engine (llama.cpp)
+let server = null; // { proc, model, ready, logs[] }
+const serverLogs = [];
+function log(line) { serverLogs.push(line); if (serverLogs.length > 400) serverLogs.shift(); send('engine-log', line); }
+
+async function findFile(root, name) {
+  let hit = null;
+  await walk(root, (f, e) => { if (e.isFile() && e.name.toLowerCase() === name.toLowerCase()) { hit = f; return false; } }, { maxDepth: 5, skip: /^$/ });
+  return hit;
+}
+
+async function extractZip(zip, dest) {
+  await fsp.mkdir(dest, { recursive: true });
+  const cmd = IS_WIN
+    ? ['powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', `Expand-Archive -LiteralPath '${zip.replace(/'/g, "''")}' -DestinationPath '${dest.replace(/'/g, "''")}' -Force`]]
+    : ['unzip', ['-o', zip, '-d', dest]];
+  await new Promise((res, rej) => {
+    const p = spawn(cmd[0], cmd[1], { windowsHide: true });
+    let err = '';
+    p.stderr.on('data', (d) => (err += d));
+    p.on('error', rej);
+    p.on('close', (c) => (c === 0 ? res() : rej(new Error('Extract failed: ' + err))));
+  });
+}
+
+async function installEngine(variant) {
+  const r = await fetch('https://api.github.com/repos/ggml-org/llama.cpp/releases/latest', { headers: { 'User-Agent': UA, Accept: 'application/vnd.github+json' } });
+  if (!r.ok) throw new Error('GitHub API: HTTP ' + r.status);
+  const rel = await r.json();
+  const pats = {
+    cpu: [/bin-win-cpu-x64\.zip$/i],
+    vulkan: [/bin-win-vulkan-x64\.zip$/i],
+    cuda12: [/bin-win-cuda-12[.\d]*-x64\.zip$/i, /^cudart-.*win-cuda-12[.\d]*-x64\.zip$/i],
+    cuda13: [/bin-win-cuda-13[.\d]*-x64\.zip$/i, /^cudart-.*win-cuda-13[.\d]*-x64\.zip$/i],
+    hip: [/bin-win-hip.*-x64\.zip$/i],
+    linux: [/bin-ubuntu-x64\.zip$/i],
+    linuxvulkan: [/bin-ubuntu-vulkan-x64\.zip$/i],
+    mac: [/bin-macos-arm64\.zip$/i],
+  }[variant];
+  if (!pats) throw new Error('Unknown engine variant ' + variant);
+  const dir = path.join(DATA, 'engine', variant);
+  await fsp.rm(dir, { recursive: true, force: true });
+  for (const pat of pats) {
+    const asset = rel.assets.find((a) => pat.test(a.name));
+    if (!asset) { if (pat === pats[0]) throw new Error(`No ${variant} build found in release ${rel.tag_name}`); continue; }
+    const zip = path.join(DATA, 'engine', asset.name);
+    await download(asset.browser_download_url, zip, 'engine:' + asset.name);
+    send('engine-log', `Extracting ${asset.name} ...`);
+    await extractZip(zip, dir);
+    await fsp.rm(zip, { force: true });
+  }
+  const exe = await findFile(dir, IS_WIN ? 'llama-server.exe' : 'llama-server');
+  if (!exe) throw new Error('llama-server not found in downloaded archive');
+  if (!IS_WIN) await fsp.chmod(exe, 0o755).catch(() => {});
+  settings.enginePath = exe; settings.engineVariant = `${variant} (${rel.tag_name})`; saveSettings();
+  return { enginePath: exe, version: rel.tag_name };
+}
+
+async function bundledEngine() {
+  // Optional: an engine shipped next to the app in resources/engine
+  const base = app.isPackaged ? path.join(process.resourcesPath, 'engine') : path.join(__dirname, 'engine');
+  if (await exists(base)) return findFile(base, IS_WIN ? 'llama-server.exe' : 'llama-server');
+  return null;
+}
+
+async function stopServer() {
+  if (!server) return;
+  const s = server; server = null;
+  try { s.proc.kill(); } catch {}
+  if (IS_WIN && s.proc.pid) spawn('taskkill', ['/pid', String(s.proc.pid), '/T', '/F'], { windowsHide: true }).on('error', () => {});
+  send('engine-state', engineState());
+}
+function engineState() {
+  return { running: !!server, ready: !!(server && server.ready), model: server ? server.model : null, caps: server ? server.caps : null, enginePath: settings.enginePath, variant: settings.engineVariant };
+}
+
+function freePort(start) {
+  const net = require('net');
+  return new Promise((resolve) => {
+    const tryPort = (p) => {
+      const srv = net.createServer();
+      srv.once('error', () => tryPort(p + 1));
+      srv.once('listening', () => srv.close(() => resolve(p)));
+      srv.listen(p, '127.0.0.1');
+    };
+    tryPort(start);
+  });
+}
+async function startServer(modelPath, opts = {}) {
+  await stopServer();
+  let exe = settings.enginePath;
+  if (!exe || !(await exists(exe))) { exe = await bundledEngine(); if (exe) { settings.enginePath = exe; settings.engineVariant = 'bundled'; saveSettings(); } }
+  if (!exe) throw new Error('The llama.cpp engine is not installed yet. Open Settings → Engine and click Install (one-time download, then everything works offline).');
+  const o = { ...settings, ...opts };
+  o.port = await freePort(Number(o.port) || 8189); // never talk to a leftover engine on a busy port
+  const ngl = Number(o.gpuLayers) >= 100 ? 999 : Number(o.gpuLayers); // 100 on the slider = offload every layer
+  const args = ['-m', modelPath, '--host', '127.0.0.1', '--port', String(o.port), '-c', String(o.ctx), '-ngl', String(ngl), '--jinja'];
+  if (Number(o.threads) > 0) args.push('-t', String(o.threads));
+  // vision projector next to the model?
+  try {
+    const mm = (await fsp.readdir(path.dirname(modelPath))).find((f) => /mmproj.*\.gguf$/i.test(f));
+    if (mm) args.push('--mmproj', path.join(path.dirname(modelPath), mm));
+  } catch {}
+  log(`> ${path.basename(exe)} ${args.join(' ')}`);
+  const proc = spawn(exe, args, { cwd: path.dirname(exe), windowsHide: true });
+  server = { proc, model: modelPath, ready: false, port: o.port };
+  const me = server;
+  proc.stdout.on('data', (d) => String(d).split(/\r?\n/).filter(Boolean).forEach(log));
+  proc.stderr.on('data', (d) => String(d).split(/\r?\n/).filter(Boolean).forEach(log));
+  const exited = new Promise((res) => proc.on('close', (code) => { log(`engine exited (code ${code})`); if (server === me) server = null; send('engine-state', engineState()); res(code); }));
+  proc.on('error', (e) => log('engine error: ' + fmtErr(e)));
+  send('engine-state', engineState());
+  const deadline = Date.now() + 10 * 60 * 1000;
+  while (Date.now() < deadline) {
+    if (server !== me) throw new Error('Engine stopped while loading. Check the engine log (Settings) — the model may be too big for your RAM/VRAM; try lowering GPU layers or context.');
+    try {
+      const r = await fetch(`http://127.0.0.1:${o.port}/health`);
+      if (r.ok) {
+        me.caps = await computer.modelCaps(modelPath).catch(() => ({}));
+        try { // ask the running server what the model can do
+          const pr = await (await fetch(`http://127.0.0.1:${o.port}/props`)).json();
+          if (pr.modalities && pr.modalities.vision) me.caps.vision = true;
+          if (pr.chat_template && /tools|tool_call/i.test(pr.chat_template)) me.caps.tools = true;
+        } catch {}
+        if (server !== me) throw new Error('Engine stopped right after loading. Check the engine log in Settings.');
+        me.ready = true; send('engine-state', engineState()); return engineState();
+      }
+    } catch {}
+    await Promise.race([new Promise((r) => setTimeout(r, 700)), exited]);
+  }
+  throw new Error('Timed out loading model');
+}
+
+// ---------------------------------------------------------------- LLM chat (OpenAI-compatible streaming)
+function endpoint() {
+  const a = settings.active || {};
+  if (a.kind === 'ollama') return { base: settings.ollamaUrl.replace(/\/$/, '') + '/v1', model: a.id };
+  if (a.kind === 'online') return { base: settings.onlineUrl.replace(/\/$/, ''), model: a.id || settings.onlineModel, key: settings.onlineKey };
+  return { base: `http://127.0.0.1:${server ? server.port : settings.port}/v1`, model: 'local' };
+}
+const chatAborts = new Map();
+async function chat({ id, messages, tools, params = {} }) {
+  const a = settings.active || {};
+  if ((!a.kind || a.kind === 'gguf') && !(server && server.ready)) throw new Error('No model loaded. Pick a model at the top and press Load.');
+  const ep = endpoint();
+  const ctrl = new AbortController();
+  chatAborts.set(id, ctrl);
+  const body = {
+    model: ep.model, messages, stream: true,
+    temperature: Number(params.temperature ?? settings.temperature),
+    top_p: Number(params.topP ?? settings.topP),
+    max_tokens: Number(params.maxTokens ?? settings.maxTokens),
+  };
+  if (tools && tools.length) body.tools = tools;
+  if (a.kind !== 'online') body.stream_options = { include_usage: true };
+  try {
+    const res = await fetch(ep.base + '/chat/completions', {
+      method: 'POST', signal: ctrl.signal,
+      headers: { 'Content-Type': 'application/json', ...(ep.key ? { Authorization: 'Bearer ' + ep.key } : {}) },
+      body: JSON.stringify(body),
+    });
+    if (!res.ok) {
+      const t = await res.text();
+      if (tools && tools.length && /tool|function|jinja/i.test(t)) throw new Error('This model/template does not support tool calling. Turn off PC/Web tools or use a model that supports tools (e.g. Qwen, Llama 3.1+, Mistral). Details: ' + t.slice(0, 400));
+      throw new Error(`HTTP ${res.status}: ${t.slice(0, 600)}`);
+    }
+    const reader = res.body.getReader();
+    const dec = new TextDecoder();
+    let buf = '';
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buf += dec.decode(value, { stream: true });
+      let i;
+      while ((i = buf.indexOf('\n')) >= 0) {
+        const line = buf.slice(0, i).trim(); buf = buf.slice(i + 1);
+        if (!line.startsWith('data:')) continue;
+        const data = line.slice(5).trim();
+        if (data === '[DONE]') continue;
+        let j; try { j = JSON.parse(data); } catch { continue; }
+        const d = j.choices && j.choices[0] && j.choices[0].delta;
+        send('chat-delta', {
+          id,
+          content: d && d.content, reasoning: d && (d.reasoning_content || d.reasoning),
+          tool_calls: d && d.tool_calls,
+          finish: j.choices && j.choices[0] && j.choices[0].finish_reason,
+          usage: j.usage, timings: j.timings,
+        });
+      }
+    }
+    return { ok: true };
+  } catch (e) {
+    if (ctrl.signal.aborted) return { ok: true, aborted: true };
+    throw e;
+  } finally { chatAborts.delete(id); send('chat-delta', { id, end: true }); }
+}
+
+// ---------------------------------------------------------------- PC / web / code / game tools
+let appCache = null;
+async function listApps(refresh) {
+  if (appCache && !refresh) return appCache;
+  const roots = IS_WIN
+    ? [path.join(process.env.ProgramData || 'C:\\ProgramData', 'Microsoft\\Windows\\Start Menu\\Programs'),
+       path.join(process.env.APPDATA || '', 'Microsoft\\Windows\\Start Menu\\Programs'),
+       path.join(os.homedir(), 'Desktop'), path.join(process.env.PUBLIC || 'C:\\Users\\Public', 'Desktop')]
+    : process.platform === 'darwin' ? ['/Applications', path.join(os.homedir(), 'Applications')]
+    : ['/usr/share/applications', path.join(os.homedir(), '.local/share/applications')];
+  const apps = [];
+  for (const r of roots) {
+    await walk(r, (f, e) => {
+      if (e.isFile() && /\.(lnk|url|exe|desktop)$/i.test(e.name) && !/uninstall/i.test(e.name)) apps.push({ name: e.name.replace(/\.(lnk|url|exe|desktop)$/i, ''), path: f });
+      if (e.isDirectory() && /\.app$/i.test(e.name)) apps.push({ name: e.name.replace(/\.app$/i, ''), path: f });
+    }, { maxDepth: 4, timeMs: 5000, skip: /\.app$/i });
+  }
+  const seen = new Set();
+  appCache = apps.filter((a) => (seen.has(a.name.toLowerCase()) ? false : seen.add(a.name.toLowerCase()))).sort((a, b) => a.name.localeCompare(b.name));
+  return appCache;
+}
+function score(name, q) {
+  name = name.toLowerCase(); q = q.toLowerCase().trim();
+  if (name === q) return 100;
+  if (name.startsWith(q)) return 80;
+  if (name.includes(q)) return 60;
+  const words = q.split(/\s+/).filter(Boolean);
+  const hits = words.filter((w) => name.includes(w)).length;
+  return hits ? 20 + (hits / words.length) * 30 : 0;
+}
+function shortcutTarget(p) {
+  if (IS_WIN && /\.lnk$/i.test(p)) { try { return shell.readShortcutLink(p).target || p; } catch {} }
+  return p;
+}
+
+const ENGINES = [
+  { id: 'godot', name: 'Godot Engine', re: /godot/i, exe: /^godot.*\.exe$/i },
+  { id: 'unity', name: 'Unity Hub / Unity', re: /unity/i, exe: /^unity( hub)?\.exe$/i },
+  { id: 'unreal', name: 'Unreal Engine / Epic Launcher', re: /unreal|epic games/i, exe: /^(unrealeditor|epicgameslauncher)\.exe$/i },
+  { id: 'blender', name: 'Blender', re: /blender/i, exe: /^blender\.exe$/i },
+  { id: 'gamemaker', name: 'GameMaker', re: /gamemaker/i, exe: /^gamemaker.*\.exe$/i },
+  { id: 'rpgmaker', name: 'RPG Maker', re: /rpg ?maker/i, exe: /^rpg.*maker.*\.exe$/i },
+  { id: 'gdevelop', name: 'GDevelop', re: /gdevelop/i, exe: /^gdevelop.*\.exe$/i },
+  { id: 'construct', name: 'Construct', re: /construct ?3/i, exe: /^construct.*\.exe$/i },
+  { id: 'defold', name: 'Defold', re: /defold/i, exe: /^defold\.exe$/i },
+  { id: 'aseprite', name: 'Aseprite', re: /aseprite/i, exe: /^aseprite\.exe$/i },
+  { id: 'krita', name: 'Krita', re: /krita/i, exe: /^krita\.exe$/i },
+  { id: 'tiled', name: 'Tiled Map Editor', re: /^tiled/i, exe: /^tiled\.exe$/i },
+  { id: 'vscode', name: 'Visual Studio Code', re: /visual studio code/i, exe: /^code\.exe$/i },
+  { id: 'vs', name: 'Visual Studio', re: /^visual studio 20/i, exe: /^devenv\.exe$/i },
+];
+async function findGameEngines() {
+  const apps = await listApps();
+  const found = [];
+  for (const en of ENGINES) {
+    const a = apps.find((x) => en.re.test(x.name));
+    if (a) found.push({ ...en, re: undefined, exe: undefined, path: a.path, target: shortcutTarget(a.path) });
+  }
+  // portable Godot / tools sitting in common folders
+  if (IS_WIN) {
+    const dirs = [path.join(os.homedir(), 'Downloads'), path.join(os.homedir(), 'Desktop'), 'C:\\Program Files', 'C:\\Program Files (x86)',
+      'C:\\Program Files (x86)\\Steam\\steamapps\\common', 'C:\\Program Files\\Epic Games'];
+    for (const d of dirs) {
+      await walk(d, (f, e) => {
+        if (!e.isFile()) return;
+        for (const en of ENGINES) if (en.exe.test(e.name) && !found.some((x) => x.id === en.id)) found.push({ id: en.id, name: en.name, path: f, target: f });
+      }, { maxDepth: 3, timeMs: 3000, skip: /^(node_modules|\.git|Windows Kits|Microsoft.*|Common Files|WindowsApps)$/i });
+    }
+  }
+  return found;
+}
+
+const GAME_TEMPLATES = {
+  html5: (name) => ({
+    'index.html': `<!DOCTYPE html>\n<html><head><meta charset="utf-8"><title>${name}</title>\n<style>html,body{margin:0;background:#111;color:#eee;font-family:sans-serif;overflow:hidden}canvas{display:block;margin:auto;background:#1b1f2a}</style></head>\n<body><canvas id="game" width="960" height="540"></canvas><script src="game.js"></script></body></html>\n`,
+    'game.js': `// ${name} - HTML5 canvas game. Arrow keys / WASD to move, collect the coins.\nconst c = document.getElementById('game'), g = c.getContext('2d');\nconst keys = {}; addEventListener('keydown', e => keys[e.key.toLowerCase()] = true); addEventListener('keyup', e => keys[e.key.toLowerCase()] = false);\nconst player = { x: 480, y: 270, r: 16, speed: 260 };\nlet coins = [], score = 0, last = performance.now();\nfunction spawn() { coins.push({ x: 30 + Math.random() * 900, y: 30 + Math.random() * 480, r: 9 }); }\nfor (let i = 0; i < 5; i++) spawn();\nfunction update(dt) {\n  const dx = (keys.arrowright || keys.d ? 1 : 0) - (keys.arrowleft || keys.a ? 1 : 0);\n  const dy = (keys.arrowdown || keys.s ? 1 : 0) - (keys.arrowup || keys.w ? 1 : 0);\n  player.x = Math.max(player.r, Math.min(c.width - player.r, player.x + dx * player.speed * dt));\n  player.y = Math.max(player.r, Math.min(c.height - player.r, player.y + dy * player.speed * dt));\n  coins = coins.filter(k => { if (Math.hypot(k.x - player.x, k.y - player.y) < k.r + player.r) { score++; spawn(); return false; } return true; });\n}\nfunction draw() {\n  g.clearRect(0, 0, c.width, c.height);\n  g.fillStyle = '#ffd54a'; coins.forEach(k => { g.beginPath(); g.arc(k.x, k.y, k.r, 0, 7); g.fill(); });\n  g.fillStyle = '#4fc3f7'; g.beginPath(); g.arc(player.x, player.y, player.r, 0, 7); g.fill();\n  g.fillStyle = '#fff'; g.font = '20px sans-serif'; g.fillText('Score: ' + score, 16, 30);\n}\nfunction loop(t) { const dt = Math.min(0.05, (t - last) / 1000); last = t; update(dt); draw(); requestAnimationFrame(loop); }\nrequestAnimationFrame(loop);\n`,
+  }),
+  godot: (name) => ({
+    'project.godot': `; Engine configuration file.\nconfig_version=5\n\n[application]\nconfig/name="${name}"\nrun/main_scene="res://main.tscn"\nconfig/features=PackedStringArray("4.2")\n\n[display]\nwindow/size/viewport_width=1152\nwindow/size/viewport_height=648\n`,
+    'main.tscn': `[gd_scene load_steps=2 format=3]\n\n[ext_resource type="Script" path="res://player.gd" id="1"]\n\n[node name="Main" type="Node2D"]\n\n[node name="Player" type="CharacterBody2D" parent="."]\nposition = Vector2(576, 324)\nscript = ExtResource("1")\n\n[node name="Label" type="Label" parent="."]\noffset_left = 16.0\noffset_top = 12.0\ntext = "${name} - arrow keys to move"\n`,
+    'player.gd': `extends CharacterBody2D\n\n@export var speed := 300.0\n\nfunc _physics_process(_delta: float) -> void:\n\tvar dir := Input.get_vector("ui_left", "ui_right", "ui_up", "ui_down")\n\tvelocity = dir * speed\n\tmove_and_slide()\n\tqueue_redraw()\n\nfunc _draw() -> void:\n\tdraw_circle(Vector2.ZERO, 16, Color(0.3, 0.76, 0.97))\n`,
+  }),
+  pygame: (name) => ({
+    'main.py': `# ${name} - pygame starter. Install once: pip install pygame\nimport pygame, random\npygame.init()\nscreen = pygame.display.set_mode((960, 540))\npygame.display.set_caption(${JSON.stringify(name)})\nclock = pygame.time.Clock()\nplayer = pygame.Vector2(480, 270)\ncoins = [pygame.Vector2(random.randint(20, 940), random.randint(20, 520)) for _ in range(5)]\nscore, font = 0, pygame.font.SysFont(None, 32)\nrunning = True\nwhile running:\n    dt = clock.tick(60) / 1000\n    for e in pygame.event.get():\n        if e.type == pygame.QUIT: running = False\n    k = pygame.key.get_pressed()\n    player.x += (k[pygame.K_RIGHT] - k[pygame.K_LEFT]) * 260 * dt\n    player.y += (k[pygame.K_DOWN] - k[pygame.K_UP]) * 260 * dt\n    for c in coins[:]:\n        if c.distance_to(player) < 25:\n            coins.remove(c); score += 1\n            coins.append(pygame.Vector2(random.randint(20, 940), random.randint(20, 520)))\n    screen.fill((27, 31, 42))\n    for c in coins: pygame.draw.circle(screen, (255, 213, 74), c, 9)\n    pygame.draw.circle(screen, (79, 195, 247), player, 16)\n    screen.blit(font.render(f"Score: {score}", True, (255, 255, 255)), (16, 12))\n    pygame.display.flip()\npygame.quit()\n`,
+    'requirements.txt': 'pygame\n',
+  }),
+};
+
+function runShell(command, cwd, timeoutMs = 120000) {
+  return new Promise((resolve) => {
+    const [cmd, args] = IS_WIN ? ['powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', command]] : ['bash', ['-lc', command]];
+    let out = '';
+    let p;
+    try { p = spawn(cmd, args, { cwd: cwd && fs.existsSync(cwd) ? cwd : os.homedir(), windowsHide: true, env: process.env }); }
+    catch (e) { return resolve({ code: -1, output: fmtErr(e) }); }
+    const t = setTimeout(() => { out += '\n[timed out]'; try { p.kill(); } catch {} }, timeoutMs);
+    p.stdout.on('data', (d) => { out += d; send('term-out', String(d)); });
+    p.stderr.on('data', (d) => { out += d; send('term-out', String(d)); });
+    p.on('error', (e) => { out += fmtErr(e); });
+    p.on('close', (code) => { clearTimeout(t); resolve({ code, output: clip(out, 12000) }); });
+  });
+}
+function htmlToText(html) {
+  return html.replace(/<script[\s\S]*?<\/script>|<style[\s\S]*?<\/style>|<noscript[\s\S]*?<\/noscript>/gi, '')
+    .replace(/<(br|\/p|\/div|\/h\d|\/li|\/tr)>/gi, '\n').replace(/<[^>]+>/g, '')
+    .replace(/&nbsp;/g, ' ').replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&#39;/g, "'")
+    .replace(/[ \t]+/g, ' ').replace(/\n\s*\n+/g, '\n\n').trim();
+}
+function openPreview(file) {
+  const w = new BrowserWindow({ width: 1100, height: 750, title: 'Preview - ' + path.basename(file), autoHideMenuBar: true, webPreferences: { sandbox: true } });
+  w.loadFile(file);
+  return 'Opened preview window';
+}
+
+const P = (props, required = []) => ({ type: 'object', properties: props, required });
+const str = (d) => ({ type: 'string', description: d });
+const TOOLS = {
+  search_files: { danger: false, description: 'Search the computer for files or folders whose name contains the query. Searches the user folder by default; pass root (e.g. "C:\\\\" or "D:\\\\") to search a whole drive.',
+    parameters: P({ query: str('Part of the file/folder name, e.g. "report" or ".blend"'), root: str('Folder to search in (optional)'), max: { type: 'number', description: 'Max results (default 50)' } }, ['query']),
+    run: async ({ query, root, max = 50 }, ctx) => {
+      const q = String(query).toLowerCase(); const hits = [];
+      const st = await walk(resolvePath(root || os.homedir(), ctx.cwd), (f, e) => { if (e.name.toLowerCase().includes(q)) { hits.push((e.isDirectory() ? '[dir] ' : '') + f); if (hits.length >= max) return false; } }, { timeMs: 20000 });
+      return hits.length ? hits.join('\n') + (st === 'timeout' ? '\n(search time limit reached)' : '') : 'No matches found.';
+    } },
+  list_apps: { danger: false, description: 'List applications installed on this PC (from the Start Menu / Desktop). Optional filter.',
+    parameters: P({ filter: str('Only apps whose name contains this') }),
+    run: async ({ filter }) => { const a = await listApps(); const f = filter ? a.filter((x) => score(x.name, filter) > 0) : a; return f.slice(0, 300).map((x) => x.name).join('\n') || 'No apps found.'; } },
+  open_app: { danger: false, description: 'Launch an installed application by (part of) its name, e.g. "Godot", "Blender", "Notepad", "Chrome".',
+    parameters: P({ name: str('App name') }, ['name']),
+    run: async ({ name }) => {
+      const a = (await listApps()).map((x) => ({ ...x, s: score(x.name, name) })).filter((x) => x.s > 0).sort((x, y) => y.s - x.s)[0];
+      if (!a) { if (IS_WIN) { const r = await runShell(`Start-Process '${String(name).replace(/'/g, "''")}'`); return r.code === 0 ? `Started ${name}` : `App not found: ${name}`; } return 'App not found: ' + name; }
+      const err = await shell.openPath(a.path); return err ? 'Failed: ' + err : `Opened ${a.name}`;
+    } },
+  open_path: { danger: false, description: 'Open a file, folder or URL with its default program (Explorer, browser, editor...).',
+    parameters: P({ path: str('File/folder path or http(s) URL') }, ['path']),
+    run: async ({ path: p }, ctx) => { if (/^https?:\/\//i.test(p)) { await shell.openExternal(p); return 'Opened ' + p; } const err = await shell.openPath(resolvePath(p, ctx.cwd)); return err || 'Opened ' + resolvePath(p, ctx.cwd); } },
+  list_dir: { danger: false, description: 'List the contents of a folder (relative paths are inside the current project).',
+    parameters: P({ path: str('Folder path, default "."') }),
+    run: async ({ path: p = '.' }, ctx) => {
+      const dir = resolvePath(p, ctx.cwd); const ents = await fsp.readdir(dir, { withFileTypes: true });
+      return dir + '\n' + ents.slice(0, 500).map((e) => (e.isDirectory() ? '[dir]  ' : '       ') + e.name).join('\n');
+    } },
+  read_file: { danger: false, description: 'Read a text file (relative paths are inside the current project).',
+    parameters: P({ path: str('File path') }, ['path']),
+    run: async ({ path: p }, ctx) => clip(await fsp.readFile(resolvePath(p, ctx.cwd), 'utf8'), 60000) },
+  write_file: { danger: 'outside', description: 'Create or overwrite a file with the COMPLETE new content (relative paths are inside the current project). Folders are created automatically.',
+    parameters: P({ path: str('File path'), content: str('Full file content') }, ['path', 'content']),
+    run: async ({ path: p, content }, ctx) => { const f = resolvePath(p, ctx.cwd); await fsp.mkdir(path.dirname(f), { recursive: true }); await fsp.writeFile(f, content ?? ''); send('fs-changed', f); return `Wrote ${f} (${Buffer.byteLength(content ?? '')} bytes)`; } },
+  edit_file: { danger: 'outside', description: 'Replace an exact snippet of text in a file with new text (for small edits).',
+    parameters: P({ path: str('File path'), find: str('Exact text to find (must be unique)'), replace: str('Replacement text') }, ['path', 'find', 'replace']),
+    run: async ({ path: p, find, replace }, ctx) => {
+      const f = resolvePath(p, ctx.cwd); const s = await fsp.readFile(f, 'utf8'); const n = s.split(find).length - 1;
+      if (n !== 1) return `Error: snippet found ${n} times; it must match exactly once. Read the file and try again.`;
+      await fsp.writeFile(f, s.replace(find, () => replace)); send('fs-changed', f); return 'Edited ' + f;
+    } },
+  make_dir: { danger: 'outside', description: 'Create a folder.', parameters: P({ path: str('Folder path') }, ['path']),
+    run: async ({ path: p }, ctx) => { const d = resolvePath(p, ctx.cwd); await fsp.mkdir(d, { recursive: true }); send('fs-changed', d); return 'Created ' + d; } },
+  delete_path: { danger: true, description: 'Delete a file or folder (moved to the Recycle Bin).', parameters: P({ path: str('Path') }, ['path']),
+    run: async ({ path: p }, ctx) => { const f = resolvePath(p, ctx.cwd); await shell.trashItem(f); send('fs-changed', f); return 'Moved to Recycle Bin: ' + f; } },
+  search_in_files: { danger: false, description: 'Search inside text files in a folder for a string (like grep).',
+    parameters: P({ text: str('Text to find'), path: str('Folder, default "."') }, ['text']),
+    run: async ({ text, path: p = '.' }, ctx) => {
+      const hits = []; const files = [];
+      await walk(resolvePath(p, ctx.cwd), (f, e) => { if (e.isFile() && /\.(js|ts|jsx|tsx|py|gd|cs|cpp|c|h|hpp|java|json|html|css|md|txt|lua|rs|go|tscn|tres|cfg|ini|yml|yaml|xml|sh|ps1|bat)$/i.test(e.name)) files.push(f); }, { maxDepth: 8 });
+      for (const f of files.slice(0, 2000)) {
+        try { const lines = (await fsp.readFile(f, 'utf8')).split('\n'); lines.forEach((l, i) => { if (l.includes(text) && hits.length < 200) hits.push(`${f}:${i + 1}: ${l.trim().slice(0, 200)}`); }); } catch {}
+      }
+      return hits.join('\n') || 'No matches.';
+    } },
+  run_command: { danger: true, description: IS_WIN ? 'Run a PowerShell command on the PC and return its output (e.g. run scripts, python, node, git, build tools). Runs in the current project folder by default.' : 'Run a shell command and return its output.',
+    parameters: P({ command: str('Command line'), cwd: str('Working folder (optional)') }, ['command']),
+    run: async ({ command, cwd }, ctx) => { const r = await runShell(command, resolvePath(cwd || '.', ctx.cwd)); return `exit code ${r.code}\n${r.output}`; } },
+  system_info: { danger: false, description: 'Get information about this computer (OS, CPU, RAM, user folders).', parameters: P({}),
+    run: async () => JSON.stringify({ os: `${os.type()} ${os.release()} ${os.arch()}`, cpu: os.cpus()[0]?.model, cores: os.cpus().length, ramGB: +(os.totalmem() / 1e9).toFixed(1), freeRamGB: +(os.freemem() / 1e9).toFixed(1), user: os.userInfo().username, home: os.homedir(), desktop: path.join(os.homedir(), 'Desktop'), documents: path.join(os.homedir(), 'Documents'), downloads: path.join(os.homedir(), 'Downloads') }, null, 1) },
+  web_search: { danger: false, description: 'Search the internet (DuckDuckGo) and return titles, links and snippets. Needs internet.',
+    parameters: P({ query: str('Search query') }, ['query']),
+    run: async ({ query }) => {
+      const r = await fetch('https://html.duckduckgo.com/html/?q=' + encodeURIComponent(query), { headers: { 'User-Agent': 'Mozilla/5.0' } });
+      const html = await r.text(); const out = [];
+      const re = /<a[^>]+class="result__a"[^>]+href="([^"]+)"[^>]*>([\s\S]*?)<\/a>[\s\S]*?(?:class="result__snippet"[^>]*>([\s\S]*?)<\/a>)?/g;
+      let m; while ((m = re.exec(html)) && out.length < 8) {
+        let url = m[1]; const u = url.match(/uddg=([^&]+)/); if (u) url = decodeURIComponent(u[1]);
+        out.push(`- ${htmlToText(m[2])}\n  ${url}\n  ${htmlToText(m[3] || '')}`);
+      }
+      return out.join('\n') || 'No results (maybe offline).';
+    } },
+  fetch_url: { danger: false, description: 'Download a web page or API URL and return its text content. Needs internet.',
+    parameters: P({ url: str('http(s) URL') }, ['url']),
+    run: async ({ url }) => { const r = await fetch(url, { headers: { 'User-Agent': 'Mozilla/5.0' } }); const t = await r.text(); return clip(/html/i.test(r.headers.get('content-type') || '') ? htmlToText(t) : t, 30000); } },
+  find_game_engines: { danger: false, description: 'Find game-making software installed on the PC (Godot, Unity, Unreal, Blender, GameMaker, RPG Maker, Aseprite, Krita...).', parameters: P({}),
+    run: async () => { const f = await findGameEngines(); return f.length ? f.map((x) => `${x.name}: ${x.target}`).join('\n') : 'No game engines found. Godot (free, small, portable) is a good choice: https://godotengine.org'; } },
+  create_game_project: { danger: false, description: 'Create a new starter game project: "html5" (runs offline in the built-in preview), "godot" (Godot 4) or "pygame" (Python).',
+    parameters: P({ name: str('Project name'), engine: { type: 'string', enum: ['html5', 'godot', 'pygame'] }, folder: str('Parent folder (optional, default projects folder)') }, ['name', 'engine']),
+    run: async ({ name, engine, folder }, ctx) => {
+      const dir = path.join(resolvePath(folder || settings.workspace, ctx.cwd), String(name).replace(/[<>:"/\\|?*]/g, '_'));
+      const files = GAME_TEMPLATES[engine](name);
+      for (const [f, c] of Object.entries(files)) { await fsp.mkdir(path.dirname(path.join(dir, f)), { recursive: true }); await fsp.writeFile(path.join(dir, f), c); }
+      send('fs-changed', dir); send('project-created', dir);
+      return `Created ${engine} project at ${dir} with files: ${Object.keys(files).join(', ')}`;
+    } },
+  open_in_game_engine: { danger: false, description: 'Open a project folder in an installed game engine/editor (godot, unity, blender, vscode...). For Godot opens the editor on the project.',
+    parameters: P({ engine: str('godot | unity | unreal | blender | vscode | aseprite | ...'), path: str('Project folder or file') }, ['engine', 'path']),
+    run: async ({ engine, path: p }, ctx) => {
+      const target = resolvePath(p, ctx.cwd); const en = (await findGameEngines()).find((x) => x.id === String(engine).toLowerCase() || x.name.toLowerCase().includes(String(engine).toLowerCase()));
+      if (!en) return `${engine} was not found on this PC.`;
+      const exe = en.target;
+      let args = [target];
+      if (en.id === 'godot') args = ['--path', target, '-e'];
+      if (en.id === 'unity' && /unity\.exe$/i.test(exe)) args = ['-projectPath', target];
+      if (!/\.(exe|app)$/i.test(exe) && !fs.existsSync(exe)) { await shell.openPath(en.path); return 'Started ' + en.name; }
+      spawn(exe, args, { detached: true, stdio: 'ignore', cwd: path.dirname(exe) }).unref();
+      return `Opened ${target} in ${en.name}`;
+    } },
+  preview_html: { danger: false, description: 'Open an HTML file (e.g. an HTML5 game or web app) in a built-in preview window.',
+    parameters: P({ path: str('HTML file, default index.html') }),
+    run: async ({ path: p = 'index.html' }, ctx) => openPreview(resolvePath(p, ctx.cwd)) },
+};
+
+TOOLS.use_skill = {
+  danger: false, description: 'Load an installed skill (a set of expert instructions, templates and files) by name and follow it. Use it when a task matches one of the available skills.',
+  parameters: P({ name: str('Skill name') }, ['name']),
+  run: async ({ name }) => { const sk = await skills.get(name); return sk ? skills.skillText(sk) : `No skill named "${name}". Installed: ${(await skills.list()).map((x) => x.name).join(', ') || 'none'}`; },
+};
+let controlMinimized = false;
+Object.assign(TOOLS, computer.makeTools({
+  beforeControl: async () => {
+    // get our own window out of the way so the AI sees and clicks the real desktop
+    if (settings.minimizeOnControl && win && !win.isMinimized()) { win.minimize(); controlMinimized = true; await new Promise((r) => setTimeout(r, 400)); }
+  },
+}));
+
+function toolDanger(name, args, ctx) {
+  const t = TOOLS[name]; if (!t) return false;
+  if (t.danger === 'outside') {
+    const f = resolvePath(args.path, ctx.cwd);
+    const inside = (root) => root && !path.relative(root, f).startsWith('..') && !path.isAbsolute(path.relative(root, f));
+    return !(inside(ctx.cwd) || inside(settings.workspace));
+  }
+  return !!t.danger;
+}
+
+// ---------------------------------------------------------------- IPC
+function handle(ch, fn) { ipcMain.handle(ch, async (_e, ...a) => fn(...a)); }
+function registerIpc() {
+  handle('settings:get', () => settings);
+  handle('settings:set', (patch) => { settings = { ...settings, ...patch }; saveSettings(); return settings; });
+  handle('sys:info', () => ({ platform: process.platform, ramGB: os.totalmem() / 1e9, cpus: os.cpus().length, home: os.homedir(), version: app.getVersion(), dataDir: DATA }));
+  handle('dialog:pickDir', async (title) => { const r = await dialog.showOpenDialog(win, { title, properties: ['openDirectory', 'createDirectory'] }); return r.canceled ? null : r.filePaths[0]; });
+  handle('dialog:pickFile', async (title, filters) => { const r = await dialog.showOpenDialog(win, { title, properties: ['openFile'], filters }); return r.canceled ? null : r.filePaths[0]; });
+  handle('shell:open', (p) => (/^https?:/.test(p) ? shell.openExternal(p) : shell.openPath(p)));
+  handle('shell:reveal', (p) => shell.showItemInFolder(p));
+
+  handle('chats:load', async () => { try { return JSON.parse(await fsp.readFile(CHATS_FILE, 'utf8')); } catch { return []; } });
+  handle('chats:save', async (chats) => { await fsp.writeFile(CHATS_FILE, JSON.stringify(chats)); return true; });
+
+  handle('models:list', listModels);
+  handle('models:caps', async (paths) => { const o = {}; for (const p of paths) o[p] = await computer.modelCaps(p).catch(() => ({})); return o; });
+  handle('gpu:detect', () => computer.detectGpus());
+  handle('skills:list', () => skills.list());
+  handle('skills:get', (n) => skills.get(n));
+  handle('skills:text', async (n) => { const sk = await skills.get(n); return sk ? skills.skillText(sk) : null; });
+  handle('skills:installPaths', (paths) => skills.install(paths));
+  handle('skills:installDialog', async (folder) => {
+    const r = await dialog.showOpenDialog(win, folder ? { title: 'Install a skill folder', properties: ['openDirectory', 'multiSelections'] }
+      : { title: 'Install skill files', properties: ['openFile', 'multiSelections'], filters: [{ name: 'Skills (SKILL.md, .md, .txt, .zip, .skill)', extensions: ['md', 'txt', 'zip', 'skill', 'markdown'] }] });
+    return r.canceled ? [] : skills.install(r.filePaths);
+  });
+  handle('skills:delete', (id) => skills.remove(id));
+  handle('skills:create', (n, d, b) => skills.create(n, d, b));
+  handle('skills:openFolder', (id) => shell.openPath(id ? path.join(skills.ROOT(), path.basename(id)) : skills.ROOT()));
+  handle('win:restore', () => { if (win && controlMinimized) { win.restore(); win.focus(); controlMinimized = false; } });
+  handle('fs:readDataUrl', async (p) => { const ext = path.extname(p).slice(1).toLowerCase().replace('jpg', 'jpeg'); return `data:image/${ext};base64,` + (await fsp.readFile(p)).toString('base64'); });
+  handle('models:import', async () => {
+    const r = await dialog.showOpenDialog(win, { title: 'Import model files (.gguf)', properties: ['openFile', 'multiSelections'], filters: [{ name: 'GGUF models', extensions: ['gguf'] }] });
+    return r.canceled ? [] : importFiles(r.filePaths);
+  });
+  handle('models:importFolder', async () => {
+    const r = await dialog.showOpenDialog(win, { title: 'Import all .gguf files from a folder', properties: ['openDirectory'] });
+    return r.canceled ? [] : importFiles(r.filePaths);
+  });
+  handle('models:importPaths', (paths) => importFiles(paths));
+  handle('models:scanDownloads', async () => {
+    const found = [];
+    for (const d of [path.join(os.homedir(), 'Downloads'), path.join(os.homedir(), 'Desktop'), path.join(os.homedir(), 'Documents')]) {
+      await walk(d, (f, e) => { if (e.isFile() && /\.gguf$/i.test(e.name)) found.push(f); }, { maxDepth: 4, timeMs: 8000 });
+    }
+    const out = [];
+    for (const f of found) { try { out.push({ path: f, name: path.basename(f), size: (await fsp.stat(f)).size }); } catch {} }
+    return out;
+  });
+  handle('models:delete', async (p) => { if (server && server.model === p) await stopServer(); await shell.trashItem(p); return true; });
+
+  handle('hf:search', async (q, sort = 'downloads') => {
+    const url = `https://huggingface.co/api/models?search=${encodeURIComponent(q)}&filter=gguf&sort=${sort}&direction=-1&limit=40`;
+    const r = await fetch(url, { headers: { 'User-Agent': UA, ...(settings.hfToken ? { Authorization: 'Bearer ' + settings.hfToken } : {}) } });
+    if (!r.ok) throw new Error('Hugging Face: HTTP ' + r.status);
+    return (await r.json()).map((m) => ({ id: m.id, downloads: m.downloads, likes: m.likes, updated: m.lastModified, tags: m.tags || [], pipeline: m.pipeline_tag }));
+  });
+  handle('hf:files', async (repo) => {
+    const out = [];
+    async function tree(p) {
+      const r = await fetch(`https://huggingface.co/api/models/${repo}/tree/main${p ? '/' + p : ''}`, { headers: { 'User-Agent': UA, ...(settings.hfToken ? { Authorization: 'Bearer ' + settings.hfToken } : {}) } });
+      if (!r.ok) throw new Error('Hugging Face: HTTP ' + r.status);
+      for (const f of await r.json()) {
+        if (f.type === 'directory') await tree(f.path);
+        else if (/\.gguf$/i.test(f.path)) out.push({ path: f.path, size: (f.lfs && f.lfs.size) || f.size });
+      }
+    }
+    await tree('');
+    let readme = '';
+    try { readme = (await (await fetch(`https://huggingface.co/${repo}/raw/main/README.md`)).text()).slice(0, 4000); } catch {}
+    return { files: out, readme };
+  });
+  handle('hf:download', async (repo, file) => {
+    const dest = path.join(settings.modelsDir, repo.replace('/', path.sep), ...file.split('/'));
+    const id = `${repo}/${file}`;
+    download(`https://huggingface.co/${repo}/resolve/main/${file.split('/').map(encodeURIComponent).join('/')}?download=true`, dest, id, settings.hfToken ? { Authorization: 'Bearer ' + settings.hfToken } : {}).catch(() => {});
+    return id;
+  });
+  handle('dl:cancel', (id) => { const c = downloads.get(id); if (c) c.abort(); return true; });
+
+  handle('engine:state', engineState);
+  handle('engine:install', installEngine);
+  handle('engine:logs', () => serverLogs.join('\n'));
+  handle('engine:load', (model, opts) => startServer(model, opts));
+  handle('engine:unload', stopServer);
+
+  handle('ollama:list', async () => { const r = await fetch(settings.ollamaUrl.replace(/\/$/, '') + '/api/tags'); return ((await r.json()).models || []).map((m) => ({ id: m.name, size: m.size })); });
+  handle('online:list', async () => {
+    const r = await fetch(settings.onlineUrl.replace(/\/$/, '') + '/models', { headers: settings.onlineKey ? { Authorization: 'Bearer ' + settings.onlineKey } : {} });
+    if (!r.ok) throw new Error('HTTP ' + r.status); return ((await r.json()).data || []).map((m) => ({ id: m.id }));
+  });
+
+  handle('llm:chat', chat);
+  handle('llm:abort', (id) => { const c = chatAborts.get(id); if (c) c.abort(); return true; });
+
+  handle('tools:schemas', (names) => names.filter((n) => TOOLS[n]).map((n) => ({ type: 'function', function: { name: n, description: TOOLS[n].description, parameters: TOOLS[n].parameters } })));
+  handle('tools:needsApproval', (name, args, ctx) => toolDanger(name, args || {}, ctx || {}));
+  handle('tools:run', async (name, args, ctx) => {
+    const t = TOOLS[name];
+    if (!t) return `Error: unknown tool "${name}"`;
+    try {
+      const r = await t.run(args || {}, ctx || {});
+      if (r && typeof r === 'object') return { text: clip(r.text, 60000), image: r.image };
+      return clip(r, 60000);
+    } catch (e) { return 'Error: ' + fmtErr(e); }
+  });
+  handle('apps:list', (refresh) => listApps(refresh));
+  handle('engines:find', findGameEngines);
+  handle('project:create', (name, engine) => TOOLS.create_game_project.run({ name, engine }, {}));
+
+  // code workspace
+  handle('fs:tree', async (root) => {
+    const out = [];
+    await walk(root, (f, e) => { out.push({ path: f, rel: path.relative(root, f), dir: e.isDirectory() }); if (out.length > 3000) return false; }, { maxDepth: 8, timeMs: 4000, skip: /^(node_modules|\.git|\.godot|\.import|__pycache__|\.venv|venv|dist|build|Library|Temp|Intermediate|Binaries)$/i });
+    return out.sort((a, b) => a.rel.localeCompare(b.rel));
+  });
+  handle('fs:read', (p) => fsp.readFile(p, 'utf8'));
+  handle('fs:write', async (p, c) => { await fsp.mkdir(path.dirname(p), { recursive: true }); await fsp.writeFile(p, c); return true; });
+  handle('term:run', (cmd, cwd) => runShell(cmd, cwd, 10 * 60 * 1000));
+  handle('preview:open', (p) => openPreview(p));
+}
+
+// ---------------------------------------------------------------- window
+function createWindow() {
+  win = new BrowserWindow({
+    width: 1440, height: 900, minWidth: 1000, minHeight: 640,
+    backgroundColor: '#0f1117', title: 'Local LLM Studio', autoHideMenuBar: true,
+    webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true, nodeIntegration: false },
+  });
+  win.loadFile(path.join(__dirname, 'src', 'index.html'));
+  win.webContents.setWindowOpenHandler(({ url }) => { shell.openExternal(url); return { action: 'deny' }; });
+  win.webContents.on('will-navigate', (e, url) => { if (!url.startsWith('file:')) { e.preventDefault(); shell.openExternal(url); } });
+}
+
+app.whenReady().then(() => {
+  loadSettings();
+  computer.init(path.join(DATA, 'bin'));
+  skills.init(path.join(DATA, 'skills'));
+  Menu.setApplicationMenu(null);
+  registerIpc();
+  createWindow();
+});
+app.on('window-all-closed', async () => { await stopServer(); app.quit(); });
+app.on('before-quit', () => { if (server) try { server.proc.kill(); } catch {} });

@@ -1,0 +1,195 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https:; script-src 'self'">
+<title>Local LLM Studio</title>
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<div id="app">
+  <nav id="rail">
+    <div class="logo" title="Local LLM Studio">◆</div>
+    <button data-view="chat" title="Chat"><i data-icon="chat"></i><span>Chat</span></button>
+    <button data-view="code" title="Code (offline vibe coding)"><i data-icon="code"></i><span>Code</span></button>
+    <button data-view="game" title="Game Studio"><i data-icon="game"></i><span>Games</span></button>
+    <button data-view="discover" title="Discover &amp; download models"><i data-icon="search"></i><span>Discover</span><b id="dl-badge" class="badge hidden"></b></button>
+    <button data-view="models" title="My Models"><i data-icon="box"></i><span>Models</span></button>
+    <div class="spacer"></div>
+    <button data-view="settings" title="Settings"><i data-icon="gear"></i><span>Settings</span></button>
+  </nav>
+
+  <div id="main">
+    <header id="topbar">
+      <div class="model-picker">
+        <select id="model-select" title="Select a model"></select>
+        <button id="btn-load" class="primary">Load</button>
+        <button id="btn-eject" class="ghost hidden">Eject</button>
+      </div>
+      <div id="status" class="status"><span class="dot"></span><span id="status-text">No model loaded</span></div>
+      <div class="top-right">
+        <span id="stats" class="muted"></span>
+        <button id="btn-panel" class="ghost" title="Toggle settings panel">⚙ Panel</button>
+      </div>
+    </header>
+
+    <!-- CHAT -->
+    <section id="view-chat" class="view">
+      <aside class="side">
+        <button id="new-chat" class="primary">＋ New chat</button>
+        <input id="chat-filter" placeholder="Search chats…">
+        <div id="chat-list" class="list"></div>
+      </aside>
+      <div class="center">
+        <div id="chat-msgs" class="msgs"></div>
+        <div class="composer" id="chat-composer">
+          <div id="chat-attach" class="attachments"></div>
+          <div id="chat-skills" class="attachments"></div>
+          <textarea id="chat-input" rows="3" placeholder="Send a message…  (Enter = send, Shift+Enter = new line, / = use a skill, drop files to attach)"></textarea>
+          <div class="composer-bar">
+            <button id="chat-attach-btn" class="ghost" title="Attach a file">📎 Attach</button>
+            <button class="ghost skills-btn" title="Install and manage skills — type / in the message box to use one">🧩 Skills</button>
+            <label class="chip"><input type="checkbox" id="tg-pc"> 🖥 PC tools</label>
+            <label class="chip" title="Let the AI see the screen and use the mouse &amp; keyboard to operate any app"><input type="checkbox" id="tg-ctl"> 🖱 Control PC</label>
+            <label class="chip"><input type="checkbox" id="tg-web" checked> 🌐 Web</label>
+            <div class="spacer"></div>
+            <button id="chat-send" class="primary">Send ➤</button>
+            <button id="chat-stop" class="danger hidden">■ Stop</button>
+          </div>
+        </div>
+      </div>
+      <aside class="panel" id="chat-panel">
+        <h4>System prompt</h4>
+        <select id="preset"></select>
+        <textarea id="sys-prompt" rows="9"></textarea>
+        <h4>Sampling</h4>
+        <label>Temperature <b id="v-temp"></b><input type="range" id="temperature" min="0" max="2" step="0.05"></label>
+        <label>Top P <b id="v-topp"></b><input type="range" id="topP" min="0.05" max="1" step="0.01"></label>
+        <label>Max response tokens<input type="number" id="maxTokens" min="64" max="131072"></label>
+        <h4>Model load (applied on Load)</h4>
+        <label>Context length<input type="number" id="ctx" min="512" step="512"></label>
+        <label>GPU offload: <b id="v-gpu"></b><input type="range" id="gpuLayers" min="0" max="100" step="1"></label>
+        <div class="muted small" id="gpu-info"></div>
+        <label>CPU threads (0 = auto)<input type="number" id="threads" min="0" max="256"></label>
+        <label class="row"><input type="checkbox" id="autoApprove"> Auto-approve risky tool actions</label>
+      </aside>
+    </section>
+
+    <!-- CODE -->
+    <section id="view-code" class="view">
+      <aside class="side">
+        <div class="row gap">
+          <button id="code-open" class="wide">📂 Open folder</button>
+          <button id="code-newfile" title="New file">＋</button>
+          <button id="code-refresh" title="Refresh">⟳</button>
+        </div>
+        <div id="code-dir" class="muted small path"></div>
+        <div id="code-tree" class="list tree"></div>
+      </aside>
+      <div class="center code-center">
+        <div class="toolbar">
+          <span id="code-file" class="muted">No file open</span>
+          <button id="code-save">💾 Save</button>
+          <button id="code-run" class="primary">▶ Run</button>
+          <button id="code-preview">👁 Preview</button>
+          <select id="code-openwith"><option value="">Open in…</option></select>
+        </div>
+        <div class="editor-wrap">
+          <pre id="gutter"></pre>
+          <textarea id="editor" spellcheck="false" placeholder="Open a folder and a file — or just ask the AI on the right to build something."></textarea>
+        </div>
+        <div class="terminal">
+          <div class="toolbar small"><b>Terminal</b><div class="spacer"></div><button id="term-clear" class="ghost">Clear</button></div>
+          <pre id="term-out"></pre>
+          <input id="term-in" placeholder="PowerShell command (runs in the project folder) — Enter to run">
+        </div>
+      </div>
+      <aside class="panel agent">
+        <div class="row gap"><b>AI Coder</b><div class="spacer"></div>
+          <select id="code-mode"><option value="code">💻 Code mode</option><option value="game">🎮 Game dev mode</option></select>
+          <button id="code-clear" class="ghost" title="New conversation">🗑</button></div>
+        <div id="code-msgs" class="msgs compact"></div>
+        <div class="composer">
+          <div id="code-skills" class="attachments"></div>
+          <textarea id="code-input" rows="4" placeholder="Describe what to build or change… (type / to use a skill)"></textarea>
+          <div class="composer-bar"><button class="ghost skills-btn small" title="Skills — type / to use one">🧩</button><label class="chip" title="Let the AI also operate other apps with mouse &amp; keyboard"><input type="checkbox" id="code-ctl" checked> 🖱 Control PC</label><label class="chip"><input type="checkbox" id="code-web" checked> 🌐 Web</label><div class="spacer"></div>
+            <button id="code-send" class="primary">Send ➤</button><button id="code-stop" class="danger hidden">■ Stop</button></div>
+        </div>
+      </aside>
+    </section>
+
+    <!-- GAME STUDIO -->
+    <section id="view-game" class="view scroll">
+      <div class="page">
+        <h2>🎮 Game Studio</h2>
+        <p class="muted">Make games with your local AI — fully offline. Start from a template, describe your game, and the AI writes the code and opens it in your game editor.</p>
+        <div class="card">
+          <h3>Describe a game and let the AI build it</h3>
+          <div class="row gap">
+            <input id="game-name" placeholder="Project name" value="My Game" style="max-width:220px">
+            <select id="game-engine"><option value="html5">HTML5 canvas (no install, instant preview)</option><option value="godot">Godot 4</option><option value="pygame">Python + pygame</option></select>
+          </div>
+          <textarea id="game-prompt" rows="4" placeholder="e.g. A 2D space shooter with waves of enemies, power-ups, a score counter and a game-over screen."></textarea>
+          <div class="row gap"><button id="game-create" class="primary">✨ Create project &amp; build with AI</button><button id="game-create-empty">Create template only</button></div>
+        </div>
+        <h3>Game-making software on this PC <button id="game-rescan" class="ghost small">⟳ Rescan</button></h3>
+        <div id="engine-cards" class="cards"></div>
+        <h3>Your projects</h3>
+        <div id="project-cards" class="cards"></div>
+      </div>
+    </section>
+
+    <!-- DISCOVER -->
+    <section id="view-discover" class="view">
+      <aside class="side wide-side">
+        <div class="tabs" id="dz-tabs"><button data-tab="catalog" class="active">⭐ Catalog</button><button data-tab="search">🔎 Search</button><button data-tab="local">💻 On this PC</button></div>
+        <div class="row gap"><input id="hf-q" placeholder="Search all GGUF models on Hugging Face…"><button id="hf-go" class="primary">Search</button></div>
+        <div class="chips" id="cap-chips"><span class="chip" data-cap="thinking">🧠 Thinking</span><span class="chip" data-cap="vision">👁 Vision</span><span class="chip" data-cap="tools">🛠 Tools</span><span class="chip" data-cap="uncensored">🔓 Uncensored</span><span class="chip" data-cap="coding">💻 Coding</span></div>
+        <div class="chips" id="hf-chips"></div>
+        <select id="hf-sort"><option value="downloads">Most downloaded</option><option value="likes">Most liked</option><option value="lastModified">Recently updated</option><option value="trendingScore">Trending</option></select>
+        <div id="hf-results" class="list"></div>
+      </aside>
+      <div class="center scroll">
+        <div id="hf-detail" class="page"><div class="empty"><h2>Discover models</h2><p class="muted">Browse the ⭐ Catalog of recommended local models, 🔎 search every GGUF model on Hugging Face (no account or API key needed), or see the models 💻 on this PC. Badges show which models can 🧠 think, 👁 see images, and 🛠 use tools.</p></div></div>
+      </div>
+      <aside class="panel">
+        <h4>Downloads</h4>
+        <div id="dl-list"></div>
+      </aside>
+    </section>
+
+    <!-- MODELS -->
+    <section id="view-models" class="view scroll">
+      <div class="page">
+        <h2>📦 My Models</h2>
+        <div class="row gap wrap">
+          <span class="muted">Models folder:</span><code id="models-dir"></code>
+          <button id="models-open">Open folder</button><button id="models-change">Change…</button>
+        </div>
+        <div id="dropzone" class="dropzone">
+          <b>Drop .gguf model files or folders here</b> to add them to your models folder
+          <div class="row gap center-row">
+            <button id="models-import" class="primary">Import model files…</button>
+            <button id="models-import-folder">Import a folder…</button>
+            <button id="models-scan">🔎 Find .gguf in Downloads / Desktop / Documents</button>
+          </div>
+        </div>
+        <div id="scan-results"></div>
+        <table class="table"><thead><tr><th>Model</th><th>Capabilities</th><th>Size</th><th></th></tr></thead><tbody id="models-body"></tbody></table>
+        <h3>Ollama models <span class="muted small">(if Ollama is running)</span></h3>
+        <div id="ollama-list" class="muted"></div>
+      </div>
+    </section>
+
+    <!-- SETTINGS -->
+    <section id="view-settings" class="view scroll">
+      <div class="page" id="settings-page"></div>
+    </section>
+  </div>
+</div>
+<div id="modal" class="modal hidden"><div class="modal-box" id="modal-box"></div></div>
+<div id="toasts"></div>
+<div id="slash-menu" class="slash hidden"></div>
+<script src="app.js"></script>
+</body>
+</html>
